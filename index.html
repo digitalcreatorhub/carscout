@@ -1722,7 +1722,7 @@ function toNum(s){
 function normFuel(s){s=String(s||'').toLowerCase(); if(/diesel|d[iī]ze[lļ]|дизел/.test(s)) return 'diesel'; if(/hybrid|hibrīd|гибрид/.test(s)) return 'hybrid'; if(/electr|elektr|электр/.test(s)) return 'electric'; if(/lpg|gāze|газ/.test(s)) return 'lpg'; if(/petrol|benz|бензин|gasoline/.test(s)) return 'petrol'; return null}
 function fuelEarliest(s){
   s=String(s||'');
-  var pats=[['diesel',/diesel|d[iī]ze[lļ]|дизел|dizel|\b(?:tdi|cdi|hdi|dci|cdti|crdi|tdci|bluetec|d-?4d)\b/i],['hybrid',/hybrid|hibrīd|гибрид/i],['electric',/\belectric(?:al)?\s+(?:car|vehicle|motor|drive)|\bfully\s+electric|\belektro(?:auto|mobil\w*|motors)?\b|\belektriskais\b|\belektroauto|\belektromobil|электромобил|\bэлектро\b|электрокар|\bBEV\b/i],['petrol',/petrol|benz|бензин|gasoline|\b(?:tsi|tfsi|fsi|gdi|vvt-?i|mpi)\b/i],['lpg',/\blpg\b|gāze|gaze|газ/i]];
+  var pats=[['diesel',/diesel|d[iīy]ze[lļ]|дизел|dizel|\b(?:tdi|cdi|hdi|dci|cdti|crdi|tdci|bluetec|d-?4d)\b/i],['hybrid',/hybr[iy]d|hibr[iī]d|h[üu]briid|гибрид/i],['electric',/\belectric(?:al)?\s+(?:car|vehicle|motor|drive)|\bfully\s+electric|\belektro(?:auto|mobil\w*|motors)?\b|\belektriskais\b|\belektroauto|\belektromobil|электромобил|\bэлектро\b|электрокар|\bBEV\b/i],['petrol',/petrol|benz|бензин|gasoline|\b(?:tsi|tfsi|fsi|gdi|vvt-?i|mpi)\b/i],['lpg',/\blpg\b|gāze|gaze|газ/i]];
   var best=null, hasP=false, hasL=false;
   pats.forEach(function(p){ var m=p[1].exec(s); if(!m) return; if(p[0]==='petrol') hasP=true; if(p[0]==='lpg') hasL=true; if(!best||m.index<best.i) best={k:p[0],i:m.index}; });
   if(!best) return null;
@@ -1773,6 +1773,13 @@ function multiModel(rest){
   if(/^mustang[\s\-]+mach[\s\-]?e/i.test(r)) return 'Mustang Mach-E';
   return null;
 }
+/* a model code written, or recognised from a picture, with Cyrillic letters that look the same: "Audi А6", "Audi Аб" -> A6 */
+function latinModel(rest){
+  return rest.replace(/^[АВЕКМНОРСТХабзЗA-Z0-9\-]{2,6}(?![А-Яа-яЁёA-Za-z0-9])/,function(w){
+    if(!/[А-Яа-я]/.test(w)) return w; var x=w.replace(/./g,function(c){ var k='АВЕКМНОРСТХабзЗ'.indexOf(c); return k<0?c:'ABEKMHOPCTXa633'.charAt(k); }); return /^[A-Z]{1,3}-?\d{1,3}[A-Za-z]?$/.test(x)?x:w; });
+}
+/* what the text recognition typically gets wrong on an ad: "1968 cm³" -> "1968 ст", "2.0 l." -> "2.0 1.," */
+function ocrFix(t){ return String(t||'').replace(/(\d{3,4})\s?(?:ст|см|cm|em|ст\?|cm[°'"*?])(?=[\s,.;)]|$)[³3°'"*?]?/gm,'$1 cm3').replace(/(^|\s)([0-7][.,]\d)\s[1I|](?=[.,\s]*(?:,|$))/gm,'$1$2 l'); }
 function parseText(t){
   t=String(t||''); var o={}, m;
   m=t.match(/(?<![\d.,])(\d{1,3}(?:[ ., ]\d{3})+|\d{3,6})\s*(?:€|eur\b|euro)/i)||t.match(/(?:€|eur)\s*(\d{1,3}(?:[ ., ]\d{3})+|\d{3,6})/i)||t.match(/(?:cena|цена|price|preis)[:\s]*(\d{1,3}(?:[ ., ]\d{3})+|\d{3,6})/i);
@@ -1784,11 +1791,11 @@ function parseText(t){
   var re=/\b([A-HJ-NPR-Z0-9]{17})\b/g, v, up=t.toUpperCase();
   while((v=re.exec(up))){ if((v[1].match(/\d/g)||[]).length>=5&&(v[1].match(/[A-Z]/g)||[]).length>=4){ o.vin=v[1]; break; } }
   var f=fuelEarliest(t.slice(0,3000)); if(f) o.fuel=f;
-  var g=/automat|automāt|автомат|dsg|tiptronic/i.test(t)?'automatic':(/manual|manuāl|механ|handschalt/i.test(t)?'manual':null); if(g) o.gearbox=g;
+  var g=/automat|automāt|автомат|dsg|tiptronic/i.test(t)?'automatic':(/manual|manuāl|механ|handschalt|schaltgetriebe|mechanin|manuaal/i.test(t)?'manual':null); if(g) o.gearbox=g;
   var best=findMake(t);
   if(best){
     (function(){ var lt=t.toLowerCase(), lm=best.mk.toLowerCase(), p=best.i; while(p>-1){ if(multiModel(t.slice(p+lm.length).replace(/^[\s,\-–:]+/,''))){ best.i=p; return; } p=lt.indexOf(lm,p+1); } })();
-    var rest=t.slice(best.i+best.mk.length).replace(/^[\s,\-–:]+/,''), mm=rest.match(/^([A-Za-z0-9ČčŠšŽžĀāĒēĪīŪū][A-Za-z0-9ČčŠšŽžĀāĒēĪīŪū\-]*)/), mk=best.mk;
+    var rest=latinModel(t.slice(best.i+best.mk.length).replace(/^[\s,\-–:]+/,'')), mm=rest.match(/^([A-Za-z0-9ČčŠšŽžĀāĒēĪīŪū][A-Za-z0-9ČčŠšŽžĀāĒēĪīŪū\-]*)/), mk=best.mk;
     mk=normMakeName(mk);
     o.make=mk; if(best.mk==='Ora'){ rest='Ora '+rest; } var mmm=multiModel(rest); if(mmm) o.model=mmm; else if(mm&&!/^(19|20)\d\d$/.test(mm[1])) o.model=mm[1];
     if(/^mercedes/i.test(mk)){ var mc=rest.match(/^([A-Za-z]{1,3})[\s\-]?(\d{2,3})(?!\d)/); if(mc) o.model=(mc[1]+mc[2]).toUpperCase(); }
@@ -2093,7 +2100,7 @@ async function ocrImages(files,onProgress){
     var r=await T.recognize(files[i],'eng+rus',{errorHandler:ocrErr,logger:function(m){ if(m&&m.status==='recognizing text'&&onProgress) onProgress(i,files.length,m.progress); }});
     out.push(r&&r.data&&r.data.text?r.data.text:'');
   }
-  return out.join('\n');
+  return ocrFix(out.join('\n'));
 }
 
 /* Photos of the listing are read through the server's image proxy (the sites do not allow direct reading by the page). */
@@ -2334,6 +2341,7 @@ async function run(){
       try{
         ocrText=await ocrImages(S.images.map(function(i){return i.file}),function(i,n,p){stage=L('Распознаю скриншот ','Recognising screenshot ')+(i+1)+'/'+n+' · '+Math.round(p*100)+'%'});
         var po=parseText(ocrText);
+        if(po.price==null&&/\d\s*(?:zł|zl|pln)\b/i.test(ocrText)) notes.push((function(){return L('Цена на скриншоте в злотых. Чтобы её оценить, введите цену в евро в поле «Цена».','The price on the screenshot is in Polish złoty. Enter it in euros in the price field to have it judged.','Cena ekrānuzņēmumā ir zlotos. Lai to novērtētu, ievadiet cenu eiro.')}));
         notes.push((function(){return L('Со скриншота распознано: ','Read from the screenshot: ')+['make','model','year','km','price','vin'].filter(function(k){return po[k]!=null}).map(function(k){return k+' '+po[k]}).join(', ')}));
         mergeCar(car,{make:po.make,model:po.model,year:po.year,km:po.km,price:po.price,fuel:po.fuel,gear:po.gearbox,vin:po.vin},'photo');
       }catch(e){ notes.push((function(){return L('Не удалось загрузить распознавание текста (нужен интернет).','Text recognition could not be loaded (internet needed).')})); }
