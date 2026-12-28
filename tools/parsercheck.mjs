@@ -147,6 +147,12 @@ const SSA = 'https://www.ss.com/msg/ru/transport/cars/volkswagen/golf-7/aaaaaa.h
   check(!same.length, 'the same ad in Latvian and English gives the same data as in Russian (the daily check compares the three languages on real ads)', same.map(k => [k, l[k], lv[k], en[k]]));
 }
 {
+  /* 28 Dec 2026: a new make (SWM) in "Other makes" is in no list, so the ad had no make at all */
+  const O = 'https://www.ss.com/msg/ru/transport/cars/others/chcbnk.html', o = (make, model, desc) => { const l = run('parseSsListing', ssAd({ make, model, pageTitle: 'SS.COM Легковые авто Другие марки, Цена 24 495 €', desc: desc || 'Jauns auto, garantija 5 gadi' }), O).listing; return [l.make, l.model]; };
+  const a = o('Другие марки', 'Swm g01f'), b2 = o('Другие марки', 'Zyxcar model 5'), c = o('Другие марки', 'Jauns auto');
+  check(a[0] === 'SWM' && /^g01f$/i.test(a[1]) && b2[0] === 'Zyxcar' && c[0] === null, 'ss.com "Other makes": an unknown make is taken from the first word of the model, a plain word is not', [a, b2, c]);
+}
+{
   const g = (o) => run('parseSsListing', ssAd(o), SSA).listing;
   const gas = g({ engine: '1.4 Бензин/Газ', gear: 'Механика', desc: 'Продаю Golf 7 1.4 TSI с газовым оборудованием, всё работает отлично, документы в порядке, торг.' });
   check(gas.fuel === 'petrol' && gas.lpg === true && gas.gearbox === 'manual', 'ss.com ad: petrol + gas is a petrol car with a gas installation (fuel petrol, lpg true)', gas);

@@ -16,7 +16,7 @@
  * Settings (Workers > your worker > Settings > Variables):
  *   ALLOW_ORIGIN  optional, e.g. https://yourname.github.io  (default: any origin)
  */
-const VERSION = '2.0.0';
+const VERSION = '2.0.1';
 
 const HOSTS = [
   /(^|\.)ss\.(com|lv)$/, /(^|\.)autoplius\.lt$/, /(^|\.)autogidas\.lt$/, /(^|\.)auto24\.(ee|lv|lt|fi|ru)$/,
@@ -426,7 +426,12 @@ function parseSsListing(html, url) {
     let g = guessMakeModel(listing.model || '');
     if (!g.make) g = guessMakeModel(pageTitle);
     if (!g.make) g = guessMakeModel(desc.slice(0, 500));
-    if (g.make) { listing.make = g.make; listing.model = g.model || listing.model; } else listing.make = null;
+    if (g.make) { listing.make = g.make; listing.model = g.model || listing.model; } else {
+      /* a make that is in no list (SWM, Hongqi, ...): in "Other makes" sellers write "Make model", so the first word is the make */
+      const fw = String(listing.model || '').trim().match(/^([a-z][a-z\-]{1,14})\s+(\S.*)$/i);
+      listing.make = fw && !/^(jauns|jauna|new|auto|car|cits|cita|pickup|pikaps|electric|elektro)$/i.test(fw[1]) ? (fw[1].length <= 3 ? fw[1].toUpperCase() : fw[1][0].toUpperCase() + fw[1].slice(1)) : null;
+      if (listing.make) listing.model = fw[2];
+    }
   }
   const nm = cleanMakeModel(listing.make, listing.model); listing.make = nm.make; listing.model = nm.model;
   if (listing.make && !listing.model && /\s/.test(listing.make)) { const sp = listing.make.trim().split(/\s+/); listing.make = sp[0]; listing.model = sp.slice(1).join(' '); }
