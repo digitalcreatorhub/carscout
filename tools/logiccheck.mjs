@@ -471,6 +471,37 @@ for (const site of [{ name: 'pkw.de', url: 'https://suche.pkw.de/fahrzeuge/detai
   await ctx.close();
 }
 
+/* links: the app names only the sites whose links it reads; any other site is said to be unreadable at once, and after a failed check a screenshot is asked for */
+{
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }); const pg = await ctx.newPage(); pg.on('pageerror', e => errs.push('links: ' + e.message));
+  await pg.route('**/*', async r => {
+    const u = r.request().url();
+    if (u.startsWith(API)) { const x = new URL(u); const ss = /ss\.com/.test(x.searchParams.get('url') || '');
+      const body = x.pathname === '/' ? { ok: true, version: 'test' } : x.pathname === '/api/listing' ? (ss ? { ok: true, title: 'Audi A6 Avant', source: 'www.ss.com', listing: { make: 'Audi', model: 'A6', year: 2018, mileage_km: 150000, asking_price: 15200, fuel: 'diesel', gearbox: 'automatic', src: {} } } : { ok: false, error: 'blocked' })
+        : x.pathname === '/api/comps' && x.searchParams.get('source') === 'ss' ? { ok: true, items: items(20, 15500, 'ss') } : { ok: false, error: 'blocked', searchUrl: 'https://en.autoplius.lt/ads/used-cars/audi/a6' };
+      return r.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' }, body: JSON.stringify(body) }); }
+    if (/goatcounter|gc\.zgo\.at|fonts\.g/.test(u)) return r.abort();
+    return r.continue();
+  });
+  await pg.addInitScript(() => { try { localStorage.setItem('carscout_lang', 'ru'); localStorage.setItem('carscout_api', 'https://carscout.pmax70095.workers.dev'); } catch (e) { } });
+  await pg.goto(SITE + (SITE.startsWith('file:') ? '' : '?r=' + Date.now())); await pg.waitForTimeout(800);
+  const visible = await pg.evaluate(() => document.body.innerText);
+  check(!/autoplius|autogidas|auto24|otomoto|mobile\.de/i.test(visible) && !/autoplius|otomoto/i.test(await pg.evaluate(() => [...document.querySelectorAll('[data-ru]')].map(e => e.getAttribute('data-ru')).join(' '))), 'links: the opened app does not name sites that cannot be read', (visible.match(/.{20}(autoplius|autogidas|auto24|otomoto|mobile\.de).{20}/i) || [])[0]);
+  const notes = await pg.evaluate(() => ['https://www.ss.com/msg/ru/transport/cars/audi/a6/abcde.html', 'https://www.autoscout24.it/annunci/x-7b8288ad-32aa-4243-ac68-26c1d325cebe', 'https://m.ss.lv/msg/lv/transport/cars/audi/a6/abcde.html', 'https://suchen.mobile.de/fahrzeuge/details.html?id=1', 'https://autoplius.lt/skelbimai/audi-a6-1.html', 'https://longo.lv/x', 'https://autoportaal.ee/ru/poderzhannye-avtomobili/1'].map(u => window.__carscout.linkNote(u)));
+  check(notes.slice(0, 3).every(n => n === '') && notes.slice(3, 6).every(n => /проверить нельзя/.test(n) && /скриншот/.test(n)) && /не все/.test(notes[6]), 'links: ss.lv and AutoScout24 pass, other sites are named as unreadable with the way out', notes);
+  const start = await pg.$('#st-url');
+  if (start && await start.isVisible()) { await pg.fill('#st-url', 'https://suchen.mobile.de/fahrzeuge/details.html?id=1'); check(/mobile\.de/.test(await pg.innerText('#st-warn')) && !(await pg.isVisible('#st-src')), 'links: the first screen says it as soon as the link is pasted', await pg.innerText('#st-warn')); await pg.fill('#st-url', ''); check(!(await pg.isVisible('#st-warn')), 'links: and takes it back when the field is cleared', ''); }
+  const run = async v => { await pg.evaluate(x => { const e = document.querySelector('#f-url'); e.value = x; e.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#btn-go').click(); }, v); await pg.waitForTimeout(500); await pg.waitForFunction(() => !document.querySelector('#btn-go').disabled, null, { timeout: 30000 }).catch(() => { }); await pg.waitForTimeout(500); };
+  await run('https://suchen.mobile.de/fahrzeuge/details.html?id=1');
+  const st = await pg.innerText('#status'); check(/mobile\.de не отдаёт/.test(st) && /скриншот/i.test(st) && !/закладк/.test(st), 'links: after a failed check on a phone a screenshot is asked for, not a bookmark', st);
+  await run('Audi A6, 15 200 € https://www.ss.com/msg/ru/transport/cars/audi/a6/zzshare.html');
+  const okS = await pg.waitForSelector('#a-verdict', { timeout: 30000 }).then(() => true, () => false);
+  check(okS && await pg.$eval('#f-url', e => e.value) === 'https://www.ss.com/msg/ru/transport/cars/audi/a6/zzshare.html', 'links: a shared "title + address" text is checked by its address', okS);
+  await pg.waitForTimeout(600); const all = await pg.evaluate(() => { document.querySelectorAll('details').forEach(d => d.open = true); return document.body.innerText; });
+  check(!/autoplius|autogidas|auto24/i.test(all), 'links: the report does not list the sites that refused the server', (all.match(/.{30}(autoplius|autogidas|auto24).{30}/i) || [])[0]);
+  await ctx.close();
+}
+
 /* the site (auto24.lv) does not give the page to the server: the buyer pastes the listing text. The engine size has to be read from
    that text, otherwise the car is compared with every engine of the model and a fair price looks far too low. */
 {

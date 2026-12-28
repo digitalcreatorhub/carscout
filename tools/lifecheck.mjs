@@ -148,6 +148,9 @@ check(W(`ssExpired(null, Date.now())`) === null, 'no date on the page: nothing i
   const e1 = await askEE(777001), e2 = await askEE(777002);
   check(e1.ok && e1.fromMemory && e1.listing.make === 'Peugeot' && e1.listing.model === 'Rifter' && e1.listing.asking_price === 10600 && e1.listing.engine_l === 1.5 && e1.listing.country === 'EE', 'autoportaal.ee refuses the page: the facts seen in its list are used, with the date', e1);
   check(e2.ok === false && e2.error === 'blocked', 'an ad CarScout never saw stays "blocked"', e2);
+  const lang = ['ru/poderzhannye-avtomobili', 'en/used-cars', 'lv/used-cars'].map(x => 'https://autoportaal.ee/' + x + '/777001'), got = [];
+  for (const u of lang) { pages[u] = block; ctx.qq = new URLSearchParams({ url: u }); got.push(await (await W('hListing(env, qq, cx)')).json()); }
+  check(got.every(j => j.ok && j.listing.asking_price === 10600), 'the same autoportaal.ee ad is found by its Russian, English and Latvian address too', got.map(j => j.error));
   T.now += 31 * DAY; const e3 = await askEE(777001); check(e3.ok === false, 'facts older than 30 days are not used', e3); T.now -= 31 * DAY;
   DB.raw.exec("DELETE FROM ads WHERE id LIKE 'ss:reuse1%' OR id LIKE 'ss:paste%' OR id LIKE 'ee:%' OR cat = 'skoda/karoq'"); DB.raw.exec("DELETE FROM trk WHERE cat IN ('skoda/karoq', 'audi/a6')");
 }

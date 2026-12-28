@@ -83,14 +83,14 @@ for (const [vtype, sub, mk, model] of [['moto', 'motorcycles', 'Honda', ''], ['m
 
 // 3. comparables on every market
 const MODELS = [['Volkswagen', 'Golf', 2018, 'petrol'], ['Toyota', 'RAV4', 2019, ''], ['Volkswagen', 'Arteon', 2020, 'diesel']];
-const SRC = [['ss', {}], ['autoplius', {}], ['autogidas', {}], ['autoportaal', {}], ['auto24', { cc: 'EE' }], ['auto24', { cc: 'LV' }], ['as24', { cy: 'D' }], ['as24', { cy: 'B' }], ['as24', { cy: 'NL' }], ['as24', { cy: 'F' }]];
+const SRC = [['ss', {}], ['autoplius', {}], ['autoportaal', {}], ['auto24', { cc: 'EE' }], ['auto24', { cc: 'LV' }], ['as24', { cy: 'D' }], ['as24', { cy: 'B' }], ['as24', { cy: 'NL' }], ['as24', { cy: 'F' }]];
 for (const [make, model, year, fuel] of MODELS) for (const [source, extra] of SRC) {
   if (source === 'autoplius' && model !== 'Golf') continue; // autoplius limits bursts of requests
   const name = `${source}${extra.cy ? ' ' + extra.cy : ''}${extra.cc ? ' ' + extra.cc : ''} ${make} ${model}`;
   const j = await get('/api/comps', Object.assign({ source, make, model, year, fuel }, extra));
   const its = j.items || [];
   /* these sites show a bot check to some Cloudflare data centres (GitHub runs in the USA) but not to the one serving Latvia */
-  if (j.error === 'blocked' && (source === 'autoplius' || source === 'auto24' || source === 'autogidas')) { warns.push(`- ${name}: the site shows a bot check to servers (not a parsing error)`); continue; }
+  if (j.error === 'blocked' && (source === 'autoplius' || source === 'auto24')) { warns.push(`- ${name}: the site shows a bot check to servers (not a parsing error)`); continue; }
   /* auto24 Latvia has few cars of a given model: fewer than 3 is not an error there */
   if (source === 'auto24' && extra.cc === 'LV' && j.ok === false && j.error === 'parse_failed') { warns.push(`- ${name}: no ads of this model standing in Latvia today`); continue; }
   if (!j.ok || its.length < 3) { bad(`comps ${name}`, (j.error || '') + ' items ' + its.length); continue; }
@@ -114,6 +114,17 @@ for (const [source, extra] of [['autoplius', {}], ['autoportaal', {}], ['auto24'
   if (source === 'autoportaal' && (l.error === 'blocked' || l.fromMemory)) { warns.push(`- listing autoportaal: the site shows a bot check to servers on single ads (not a parsing error); facts from CarScout memory: ${l.fromMemory ? 'yes, seen ' + l.fromMemory : 'no'}`); continue; }
   if (miss.length) bad(`listing ${source} ${it.url}`, 'not read: ' + miss.join(', ') + (l.error ? ' (' + l.error + ')' : ''));
   else good(`listing ${source}: ok`);
+}
+
+// 4b. the page tells people that AutoScout24 links of any country work: the same ad through several of its sites
+{
+  const j = await get('/api/comps', { source: 'as24', cy: 'D', make: 'Volkswagen', model: 'Golf', year: 2018 });
+  const id = (((j.items || [])[1] || {}).url || '').match(/[0-9a-f]{8}-[0-9a-f-]{27}/);
+  if (id) for (const base of ['com/offers', 'de/angebote', 'fr/offres', 'it/annunci', 'nl/aanbod', 'at/angebote']) {
+    const l = await get('/api/listing', { url: 'https://www.autoscout24.' + base + '/' + id[0] }), L = l.listing || {};
+    const miss = ['make', 'model', 'year', 'asking_price', 'mileage_km', 'fuel'].filter(k => L[k] == null);
+    if (miss.length) bad(`link autoscout24.${base}`, 'not read: ' + miss.join(', ') + (l.error ? ' (' + l.error + ')' : '')); else good(`link autoscout24.${base}: ok`);
+  }
 }
 
 // 5. salvage auction history by VIN (a known Copart lot)

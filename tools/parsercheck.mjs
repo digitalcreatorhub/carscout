@@ -562,6 +562,11 @@ const as24Page = (v = {}) => '<html><script id="__NEXT_DATA__" type="application
   const n1 = calls.length;
   const g1 = await get('/api/listing?url=' + encodeURIComponent(kaUrl)), g2 = await get('/api/search?url=' + encodeURIComponent('https://www.kleinanzeigen.de/s-autos/audi/k0c216')), g3 = await get('/api/debug?url=' + encodeURIComponent(kaUrl));
   check([g1, g2, g3].every(g => g.ok === false && g.error === 'bookmark_only' && /kleinanzeigen\.de/.test(g.message)) && calls.length === n1, 'kleinanzeigen.de: /api/listing, /api/search and /api/debug do not open the site from the server, they answer "bookmark_only"', { g1, g2, g3, fetched: calls.length - n1 });
+  /* the same for autogidas.lt (rules 2.2) and otomoto.pl (terms 3.15), also as a source of similar cars; the bookmark still reads an autogidas page (checked above) */
+  const n2 = calls.length, ban = [];
+  for (const u of ['https://autogidas.lt/skelbimas/volkswagen-golf-2018-m-universalas-0140080035.html', 'https://www.otomoto.pl/osobowe/oferta/volkswagen-golf-ID6Ih7Gw.html']) ban.push(await get('/api/listing?url=' + encodeURIComponent(u)));
+  ban.push(await get('/api/comps?source=autogidas&make=Volkswagen&model=Golf&year=2018'));
+  check(ban.every(g => g.ok === false && g.error === 'bookmark_only') && /autogidas\.lt/.test(ban[2].searchUrl) && calls.length === n2, 'autogidas.lt and otomoto.pl forbid programs in their terms: the server does not open them, for a link or for similar cars', { ban, fetched: calls.length - n2 });
   const x2 = await post({ url: kaUrl, html: htmlNew });
   check(x2.ok && x2.parser === 'kleinanzeigen', 'kleinanzeigen.de: the bookmark path (/api/import) still reads the page the user sends', x2.ok ? x2.parser : x2);
   const ok = (u) => P(`allowed(${JSON.stringify(u)})`), img = (u) => P(`imgAllowed(${JSON.stringify(u)})`);
