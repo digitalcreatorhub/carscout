@@ -2329,7 +2329,9 @@ async function run(){
       var lj=S.prefetch&&S.prefetch.url===f.url?S.prefetch.j:await api('/api/listing',{url:f.url}); S.prefetch=null;
       if(lj&&lj.listing&&(lj.ok||lj.listing.asking_price||lj.listing.make)){
         var l=lj.listing; var carL={make:l.make,model:l.model,year:l.year,km:l.mileage_km,price:l.asking_price,fuel:l.fuel,gear:l.gearbox,vin:l.vin};
-        var lsrc=l.src||{}, lmap={make:'make',model:'model',year:'year',km:'mileage_km',price:'asking_price',fuel:'fuel',gear:'gearbox',vin:'vin'}; mergeCar(car,carL,function(k){return lsrc[lmap[k]]||'page'}); if(l.lpg) car.lpg=true; if(l.vtype){ car.vtype=l.vtype; car.ccm=l.cc||null; } car.image=lj.image||null; car.title=lj.title||null; car.hints=lj.hints||{}; car.desc=l.description||''; car.rawModel=l.model_raw||l.model||''; car.images=lj.images||[]; car.posted=l.posted||null; car.updated=l.updated||null; car.engineL=l.engine_l||null; car.place=l.place||null; car.address=l.address||null; car.geo=l.geo||null; car.isDealer=!!l.dealer; car.sellerName=l.seller_name||null; car.accident=l.accident; car.repairedDamage=!!l.repaired_damage; car.owners=l.owners||null; car.reportUrl=l.report_url||null; car.reportName=l.report_name||null; car.powerKw=l.power_kw||null; if(l.drive) car.drive=l.drive; car.warranty=l.warranty||null;
+        var lsrc=l.src||{}, lmap={make:'make',model:'model',year:'year',km:'mileage_km',price:'asking_price',fuel:'fuel',gear:'gearbox',vin:'vin'}; mergeCar(car,carL,function(k){return lsrc[lmap[k]]||'page'}); if(l.lpg) car.lpg=true; if(l.vtype){ car.vtype=l.vtype; car.ccm=l.cc||null; } car.image=lj.image||null; car.title=lj.title||null; car.hints=lj.hints||{}; car.desc=l.description||''; car.rawModel=l.model_raw||l.model||''; car.images=lj.images||[]; car.posted=l.posted||null; car.updated=l.updated||null; car.expired=lj.expired||null; car.engineL=l.engine_l||null; car.place=l.place||null; car.address=l.address||null; car.geo=l.geo||null; car.isDealer=!!l.dealer; car.sellerName=l.seller_name||null; car.accident=l.accident; car.repairedDamage=!!l.repaired_damage; car.owners=l.owners||null; car.reportUrl=l.report_url||null; car.reportName=l.report_name||null; car.powerKw=l.power_kw||null; if(l.drive) car.drive=l.drive; car.warranty=l.warranty||null;
+        if(lj.expired) notes.push((function(){return expText(lj.expired)}));
+        if(lj.fromMemory) notes.push((function(){return L('Сайт не открыл страницу объявления серверу, поэтому данные взяты из списка, который CarScout видел '+dFmt(lj.fromMemory)+'. Топливо и коробка могут быть неизвестны, цену проверьте на сайте.','The site did not open this ad to the server, so the facts come from a list CarScout saw on '+dFmt(lj.fromMemory)+'. Fuel and gearbox may be missing; check the price on the site.','Vietne neatvēra sludinājumu serverim, tāpēc dati ņemti no saraksta, ko CarScout redzēja '+dFmt(lj.fromMemory)+'. Degviela un ātrumkārba var nebūt zināma; cenu pārbaudiet vietnē.')}));
         if(lj.source&&/autoscout24|mobile\.de|kleinanzeigen/.test(lj.source)) car.cc=car.cc||'DE';
         /* the page says where the car really is (auto24.lv often shows a car standing in Estonia): its own market comes first */
         if(l.country&&/^(LV|LT|EE|DE|BE|NL|FR|PL)$/.test(l.country)&&l.country!==car.cc){ car.cc=l.country; notes.push((function(){return L('Машина находится: '+REGION_NAME[l.country][0]+' (по данным объявления), поэтому сначала сравниваю с этим рынком.','The car is in '+REGION_NAME[l.country][1]+' (as the listing says), so it is compared with that market first.')})); }
@@ -3111,7 +3113,7 @@ function reportText(v){
 }
 
 /* ---------- app version, dealer ads, favourites + price watch, ownership cost, sharing ---------- */
-var APP_VER = '2026-11-15.2', KEY_FAVS='carscout_favs';
+var APP_VER = '2026-12-28.1', KEY_FAVS='carscout_favs';
 /* Auto-update: on every start and every return to the app the published version is compared with the running one,
    and the page reloads into the new one by itself. It never reloads while a check is running or right after a tap;
    then (and after a short switch to another app) it shows a notice with an "Update" button instead. */
@@ -3251,11 +3253,12 @@ async function favRecheck(silent){
       var f=all[order[q]]; n++; if(!silent) favNote(L('Проверяю '+n+' из '+total+'…','Checking '+n+' of '+total+'…'));
       var j=await api('/api/listing',{url:f.url},25000), now=Date.now(); f.checkedAt=now;
       var jl=j&&j.listing, np=jl&&jl.asking_price, chg=null;
-      if(np>0&&np!==f.price){ chg={f:favTitle(f),from:f.price,to:np}; f.hist=(f.hist||[]).concat([{t:now,p:np}]).slice(-30); f.price=np; if(f.fair&&f.verdict!=='unsure'&&f.verdict!=='rare') f.delta=Math.round((np-f.fair)/f.fair*1000)/10; }
+      if(j&&j.expired){ if(!f.gone) chg={f:favTitle(f),gone:true}; f.gone=true; }
+      else if(np>0&&np!==f.price){ chg={f:favTitle(f),from:f.price,to:np}; f.hist=(f.hist||[]).concat([{t:now,p:np}]).slice(-30); f.price=np; if(f.fair&&f.verdict!=='unsure'&&f.verdict!=='rare') f.delta=Math.round((np-f.fair)/f.fair*1000)/10; }
       else if(j&&j.ok===false&&(j.error==='not_found'||j.status===404)){ if(!f.gone) chg={f:favTitle(f),gone:true}; f.gone=true; }
       if(jl&&jl.posted&&!f.posted) f.posted=jl.posted;
-      if(jl&&jl.updated){ if(f.updated&&jl.updated!==f.updated){ f.raises=(f.raises||0)+1; if(!chg) chg={f:favTitle(f),raised:true}; } f.updated=jl.updated; }
-      if(np>0&&f.gone){ f.gone=false; }
+      if(jl&&jl.updated&&!j.expired){ if(f.updated&&jl.updated!==f.updated){ f.raises=(f.raises||0)+1; if(!chg) chg={f:favTitle(f),raised:true}; } f.updated=jl.updated; }
+      if(np>0&&f.gone&&!j.expired){ f.gone=false; }
       if(chg){ changes.push(chg); f.unseen=true; f.chg=chg.gone?'gone':chg.raised?'raised':(chg.to<chg.from?'down':'up'); }
     }
     favSave(all); LS.set('carscout_favs_at',String(Date.now()));
@@ -4063,6 +4066,8 @@ function nDays(n){ if(S.lang==='ru'){ var m=n%10,h=n%100; return n+' '+(m===1&&h
 function nCars(n){ if(S.lang==='ru'){ var m=n%10,h=n%100; return n+' '+(m===1&&h!==11?'машина':m>=2&&m<=4&&(h<12||h>14)?'машины':'машин'); } if(S.lang==='lv') return n+' '+(n%10===1&&n%100!==11?'auto':'auto'); return n+(n===1?' car':' cars'); }
 
 /* ---- what the seller and the ad history say ---- */
+/* the ad page still opens, but ss.lv has already taken it off the lists */
+function expText(d){ return L('Объявление уже снято со списков ss.lv ('+dFmt(d)+'): машина, скорее всего, продана. Сначала уточните у продавца, что она ещё есть.','This ad left the ss.lv lists on '+dFmt(d)+': the car is probably sold. Ask the seller first whether it is still there.','Sludinājums vairs nav ss.lv sarakstos ('+dFmt(d)+'): auto, visticamāk, ir pārdots. Vispirms noskaidrojiet pie pārdevēja, vai tas vēl ir.'); }
 function lifeOf(v){
   var c=v.car, se=v.seller||null, o={days:dayDiff(c.posted),raisedDays:dayDiff(c.updated),views:se&&se.views||null,cars:se&&se.carAds!=null?se.carAds:null,notes:[],flags:[],bargain:null,same:[],dups:v.dups||[],photo:v.photoMatches||[]};
   if(o.days!=null){
@@ -4071,6 +4076,7 @@ function lifeOf(v){
     else if(o.days<=7) o.bargain={lvl:0,pc:null};
     if(o.days>=14&&o.raisedDays!=null&&o.raisedDays<=3) o.flags.push(['w',L('Объявление висит '+nDays(o.days)+' и недавно было поднято: машина продаётся с трудом','The ad has been up for '+nDays(o.days)+' and was raised recently: the car is not selling easily','Sludinājums ir '+nDays(o.days)+' un nesen pacelts: auto grūti pārdodas')]);
   }
+  if(c.expired){ o.bargain=null; o.flags.unshift(['b',expText(c.expired)]); }
   if(o.views!=null&&o.days!=null){ o.vpd=o.views/Math.max(1,o.days); }
   if(o.cars!=null){
     var d=dealerOf(c);
@@ -6056,7 +6062,7 @@ async function acctBoot(){
 })();
 window.__carscout={S:S,run:run,compute:compute,parseText:parseText,pickRelevant:pickRelevant,UPD:UPD,autoUpdate:autoUpdate,bmkCode:bmkCode};
 /* used by the daily logic check (tools/logiccheck.mjs) to test the "Find me a car" filters directly */
-window.acctUnion=acctUnion; window.acctSync=acctSync; window.favSave=favSave; window.favLoad=favLoad; window.fzFilter=fzFilter; window.pickList=pickList; window.varFamily=varFamily; window.varOk=varOk;
+window.acctUnion=acctUnion; window.acctSync=acctSync; window.favSave=favSave; window.favLoad=favLoad; window.fzFilter=fzFilter; try{ window.__carscoutTest.fzAdCheck=fzAdCheck; }catch(e){} window.pickList=pickList; window.varFamily=varFamily; window.varOk=varOk;
 })();
 })();
 </script>

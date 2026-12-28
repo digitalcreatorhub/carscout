@@ -14,7 +14,7 @@
  * Settings (Workers > your worker > Settings > Variables):
  *   ALLOW_ORIGIN  optional, e.g. https://yourname.github.io  (default: any origin)
  */
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 
 const HOSTS = [
   /(^|\.)ss\.(com|lv)$/, /(^|\.)autoplius\.lt$/, /(^|\.)autogidas\.lt$/, /(^|\.)auto24\.(ee|lv|lt|fi|ru)$/,
@@ -467,6 +467,16 @@ function ssDates(html) {
   const u = html.match(/(?:Datums|Date|Дата):\s*(\d{2})\.(\d{2})\.(20\d{2})\s+(\d{2}:\d{2})/);
   const id = html.match(/value=['"](\d{6,})_\d+/);
   return { posted: p ? p[1] : null, updated: u ? u[3] + '-' + u[2] + '-' + u[1] + 'T' + u[4] : null, id: id ? id[1] : null };
+}
+/* ss.lv takes an ad off its lists 21 days after the last raise ("Дата:" in the footer), but the page itself stays open for months and looks
+   like any other ad. Measured on 28 Dec 2026: the oldest ads in the lists of Audi A6, Volvo XC60, BMW 320 and Škoda Karoq were raised on 7-8 Dec,
+   while pages raised in October still opened with a price. A day of margin covers the time zone and an ad raised a moment ago.
+   Returns the time the ad left the lists, or null while it is still on sale (or the date is unknown). */
+const SS_AD_DAYS = 21;
+function ssExpired(updated, now) {
+  const t = updated ? Date.parse(updated + ':00Z') : NaN; if (isNaN(t)) return null;
+  const end = t + SS_AD_DAYS * 86400000;
+  return now > end + 86400000 ? end : null;
 }
 /* ss.lv motorcycles and quad bikes: /msg/ru/transport/moto-transport/motorcycles/honda/xxxx.html, .../quadrocycles/cfmoto/xxxx.html */
 function ssMotoOf(url) {
@@ -1030,6 +1040,19 @@ function bookmarkOnlyReply(env, u) {
 }
 
 /* ---------------- handlers ---------------- */
+/* autoportaal.ee closed single ad pages to servers in Dec 2026 (bot check), its lists still open. The page is not forced: when CarScout has already seen
+   this ad in a list during the last 30 days, the few facts from that list are returned ("fromMemory" = the day it was seen). */
+async function apFromMemory(env, url) {
+  const id = adKey(url); if (!id || !(await memInit(env))) return null;
+  const a = await env.DB.prepare('SELECT title, yr, lp, lkm, lt, gone FROM ads WHERE id = ?1').bind(id).first();
+  if (!a || a.gone || !(a.lp > 0) || Date.now() - a.lt > 30 * 86400000) return null;
+  const pt = String(a.title || '').split(' · '), w = pt[0].trim().split(/\s+/), two = /^(land rover|alfa romeo|aston martin)/i.test(pt[0]) ? 2 : 1;
+  const nm = cleanMakeModel(w.slice(0, two).join(' '), w.slice(two).join(' ')); if (!nm.make || !nm.model) return null;
+  const en = (pt[1] || '').match(/^(\d\.\d)/), kw = (pt[1] || '').match(/(\d{2,3})\s*kW/);
+  const L = { make: nm.make, model: nm.model, model_raw: w.slice(two).join(' '), year: a.yr, mileage_km: a.lkm, asking_price: a.lp, fuel: null, gearbox: null, engine_l: en ? +en[1] : null, power_kw: kw ? +kw[1] : null, vin: null, description: '', posted: null, updated: null, country: 'EE' };
+  L.src = { make: 'table', model: 'table', year: a.yr ? 'table' : null, mileage_km: a.lkm != null ? 'table' : null, asking_price: 'table' };
+  return { ok: true, error: null, message: null, source: 'autoportaal.ee', parser: 'autoportaal', fromMemory: new Date(a.lt).toISOString().slice(0, 10), listing: L, image: null, images: [], title: a.title, hints: {} };
+}
 async function hListing(env, q, ctx) {
   const url = q.get('url');
   if (!url || !allowed(url)) return json(env, { ok: false, error: 'bad_url', message: 'Link missing or site not supported.' }, 400);
@@ -1038,6 +1061,7 @@ async function hListing(env, q, ctx) {
   /* an ss.com ad is kept only 2 minutes: dealers edit the price and lift the ad often, and a 10-minute copy showed the old price (daily check, 20 Oct) */
   const p = await getPage(url, /(^|\.)ss\.(com|lv)$/.test(host) ? 120 : 600);
   const b = blockedBy(p);
+  if (b) { const mem = /(^|\.)autoportaal\.ee$/.test(host) ? await apFromMemory(env, url).catch(function () { return null; }) : null; if (mem) return json(env, mem); }
   if (b) return json(env, { ok: false, error: 'blocked', message: 'The site refused the server request (' + b + ').', diag: { status: p.status, bytes: p.text.length } });
   if (p.status === 404) { later(ctx, memGone(env, url)); return json(env, { ok: false, error: 'not_found', message: 'Listing page not found (removed or wrong link).' }); }
   const rd = readAdHtml(p.text, p.url, host, url), res = rd.res, parser = rd.parser;
@@ -1045,10 +1069,13 @@ async function hListing(env, q, ctx) {
   if (parser === 'ss' && L.removed) { later(ctx, memGone(env, url)); } 
   if (parser === 'ss' && L.removed) return json(env, { ok: false, error: 'not_found', removed: true, message: 'The listing was removed or has expired.', source: host, parser: parser, listing: L });
   const filled = ['make', 'model', 'year', 'mileage_km', 'asking_price'].filter(function (k) { return L[k] != null; }).length;
+  /* an ss.lv page that still opens but has left the lists: the facts are returned with "expired", so the app can say it, and the memory is not told it is on sale */
+  const exp = parser === 'ss' ? ssExpired(L.updated, Date.now()) : null;
+  if (exp) { if (!L.vtype) later(ctx, memExpired(env, url, L, exp)); }
   /* motorcycles and quad bikes are not kept in the car memory (price history, time on sale are for cars) */
-  if (filled >= 3 && L.asking_price > 0 && adKey(url) && !L.vtype) later(ctx, memSave(env, [{ id: adKey(url), src: parser, mk: memNorm(L.make), md: memNorm(L.model), yr: L.year || null, vin: L.vin || null, title: String(res.title || '').slice(0, 90), p: Math.round(L.asking_price), km: L.mileage_km != null ? Math.round(L.mileage_km) : null, posted: L.posted || null, u: parser === 'ss' ? String(url).slice(0, 220) : null, cat: parser === 'ss' ? ssCat(url) : null }]));
+  else if (filled >= 3 && L.asking_price > 0 && adKey(url) && !L.vtype) later(ctx, memSave(env, [{ id: adKey(url), src: parser, mk: memNorm(L.make), md: memNorm(L.model), yr: L.year || null, vin: L.vin || null, title: String(res.title || '').slice(0, 90), p: Math.round(L.asking_price), km: L.mileage_km != null ? Math.round(L.mileage_km) : null, posted: L.posted || null, u: parser === 'ss' ? String(url).slice(0, 220) : null, cat: parser === 'ss' ? ssCat(url) : null }]));
   return json(env, { ok: filled >= 2, error: filled >= 2 ? null : 'parse_failed', message: filled >= 2 ? null : 'Could not read the main fields from this page.', source: host, parser: parser,
-    listing: L, image: res.image || null, images: res.images || collectImages(p.text, p.url), title: res.title || null, hints: res.hints || {}, diag: { status: p.status, bytes: p.text.length, filled: filled } });
+    expired: exp ? new Date(exp).toISOString().slice(0, 10) : undefined, listing: L, image: res.image || null, images: res.images || collectImages(p.text, p.url), title: res.title || null, hints: res.hints || {}, diag: { status: p.status, bytes: p.text.length, filled: filled } });
 }
 
 function filterOthers(items, make, model) {
@@ -1644,10 +1671,11 @@ async function memInit(env) {
   try { await env.DB.prepare('ALTER TABLE watch ADD COLUMN chat INTEGER').run(); } catch (e) { }
   try { await env.DB.prepare('ALTER TABLE watch ADD COLUMN lang TEXT').run(); } catch (e) { }
   /* ads: u = the ad address (ss.com only), cat = its ss.com category, ck = last time we asked the site whether it is still
-     there, gc = the first time the page looked removed (a second look at least an hour later confirms it) */
+     there, gc = the first time the page looked removed (a second look at least an hour later confirms it), sd = the last raise date
+     the page showed (the ad was certainly on sale then) */
   let have = null;
   try { have = ((await env.DB.prepare('PRAGMA table_info(ads)').all()).results || []).map(function (c) { return c.name; }); } catch (e) { }
-  for (const c of [['u', 'TEXT'], ['cat', 'TEXT'], ['ck', 'INT'], ['gc', 'INT']]) {
+  for (const c of [['u', 'TEXT'], ['cat', 'TEXT'], ['ck', 'INT'], ['gc', 'INT'], ['sd', 'INT']]) {
     if (have && have.indexOf(c[0]) >= 0) continue;
     try { await env.DB.prepare('ALTER TABLE ads ADD COLUMN ' + c[0] + ' ' + c[1]).run(); } catch (e) { }
   }
@@ -1670,10 +1698,16 @@ function ssCat(url) {
   const m = String(url || '').match(/ss\.(?:com|lv)\/msg\/[a-z]{2}\/transport\/cars\/([a-z0-9\-]+)\/([a-z0-9\-]+)\/[a-z0-9]+\.html/i);
   return m ? (m[1] + '/' + m[2]).toLowerCase() : null;
 }
+/* another car under the same address: the year differs by 2 or more, or the mileage fell by a third while the price changed by more than 30% */
+const SS_REUSED = "SELECT a.id FROM json_each(?1) j JOIN ads a ON a.id = j.value->>'id' WHERE a.src = 'ss' AND (ABS(a.yr - (j.value->>'yr')) >= 2 OR (a.lkm > 20000 AND (j.value->>'km') < a.lkm * 0.67 AND a.lp > 0 AND ABS((j.value->>'p') - a.lp) > a.lp * 0.3))";
 async function memSave(env, rows) {
   if (!rows.length || !(await memInit(env))) return;
   const now = Date.now(), js = JSON.stringify(rows.slice(0, 300));
   const st = [
+    /* ss.com gives the short address of a removed ad to another car later. The old row is then set aside under its own name, with its price history,
+       and the new car starts from zero: otherwise the app would show "the price fell from 14 900 to 1 350 €" for two different cars. */
+    env.DB.prepare("UPDATE hist SET id = id || '~' || ?2 WHERE id IN (" + SS_REUSED + ")").bind(js, now),
+    env.DB.prepare("UPDATE ads SET id = id || '~' || ?2, gone = COALESCE(gone, ?2), u = NULL WHERE id IN (" + SS_REUSED + ")").bind(js, now),
     env.DB.prepare("INSERT INTO hist(id, t, p, km) SELECT j.value->>'id', ?2, j.value->>'p', j.value->>'km' FROM json_each(?1) j LEFT JOIN ads a ON a.id = j.value->>'id' WHERE a.id IS NULL OR a.lp IS NOT (j.value->>'p') OR (j.value->>'km' IS NOT NULL AND a.lkm IS NOT (j.value->>'km'))").bind(js, now),
     env.DB.prepare("INSERT INTO ads(id, src, mk, md, yr, vin, title, ft, fp, fkm, lt, lp, lkm, n, posted, u, cat) SELECT j.value->>'id', j.value->>'src', j.value->>'mk', j.value->>'md', j.value->>'yr', j.value->>'vin', j.value->>'title', ?2, j.value->>'p', j.value->>'km', ?2, j.value->>'p', j.value->>'km', 1, j.value->>'posted', j.value->>'u', j.value->>'cat' FROM json_each(?1) j WHERE true " +
       "ON CONFLICT(id) DO UPDATE SET lt = excluded.lt, lp = excluded.lp, lkm = COALESCE(excluded.lkm, ads.lkm), n = ads.n + 1, gone = NULL, gc = NULL, vin = COALESCE(ads.vin, excluded.vin), posted = COALESCE(ads.posted, excluded.posted), yr = COALESCE(ads.yr, excluded.yr), u = COALESCE(ads.u, excluded.u), cat = COALESCE(ads.cat, excluded.cat) " +
@@ -1688,6 +1722,22 @@ function memRowsFromItems(items, make, model, src) {
   (items || []).forEach(function (i) { const id = adKey(i.url); if (!id || !(i.price > 0)) return; out.push({ id: id, src: src, mk: mk, md: md, yr: i.year || null, vin: i.vin || null, title: String(i.title || '').slice(0, 90), p: Math.round(i.price), km: i.km != null ? Math.round(i.km) : null, posted: null, u: src === 'ss' ? String(i.url).slice(0, 220) : null, cat: src === 'ss' ? ssCat(i.url) : null }); });
   return out;
 }
+/* the page of an ad that has left the lists was opened: remember when it left (unless the address already belongs to another car) */
+async function memExpired(env, url, L, end) {
+  const id = adKey(url); if (!id || !(await memInit(env))) return;
+  const x = await env.DB.prepare('SELECT id, yr, ft, lt, ck, gone FROM ads WHERE id = ?1').bind(id).first();
+  if (!x || x.gone) return;
+  await goneAt(env, x, L.year, end, Date.now()).run();
+}
+/* lt of an ad that was only found "alive" by the old check (lt = ck) says nothing: the raise date is the last time it was surely on sale */
+function goneAt(env, x, pageYear, end, now) {
+  const other = x.yr != null && pageYear != null && Math.abs(x.yr - pageYear) >= 2;
+  const raised = end - SS_AD_DAYS * DAY_MS;
+  /* another (older) ad is shown at this address: ours was removed some time after we last saw it */
+  if (other || end < x.ft) return env.DB.prepare('UPDATE ads SET gone = ?2, ck = ?2, lt = CASE WHEN ck IS NOT NULL AND lt = ck THEN ft ELSE lt END WHERE id = ?1 AND gone IS NULL').bind(x.id, now);
+  const seen = x.ck != null && x.lt === x.ck ? 0 : x.lt;
+  return env.DB.prepare('UPDATE ads SET gone = ?2, ck = ?3, sd = ?4, lt = ?5 WHERE id = ?1 AND gone IS NULL').bind(x.id, Math.max(end, seen), now, raised, Math.max(x.ft, raised, seen));
+}
 async function memGone(env, url) { const id = adKey(url); if (!id || !(await memInit(env))) return; await env.DB.prepare('UPDATE ads SET gone = ?2 WHERE id = ?1 AND gone IS NULL').bind(id, Date.now()).run(); }
 async function memSeller(env, url, token) {
   const id = adKey(url); if (!id || !token || !(await memInit(env))) return;
@@ -1698,33 +1748,38 @@ async function memSeller(env, url, token) {
    The daily walk re-reads the first pages of every model, but an ad that is not on those pages any more may simply have
    moved deeper. So every few minutes the cron opens a few ads that were not seen for 4+ days and asks the site itself.
    A page that looks removed must look removed twice (an hour or more apart) before the ad counts as gone.
+   A page that opens normally but was last raised more than 21 days ago is off the lists (see ssExpired): one look is enough,
+   and the time it left is known from that date.
    "Gone" means gone from the site: sold or taken down, the site does not say which. */
-const DAY_MS = 86400000, ALIVE_STALE = 4 * DAY_MS, ALIVE_RETRY = 3600000, ALIVE_BATCH = 5, COHORT_MARGIN = 2 * DAY_MS, MIN_EVENTS = 8, MIN_GROUP_EVENTS = 6;
+const DAY_MS = 86400000, ALIVE_STALE = 4 * DAY_MS, ALIVE_RETRY = 3600000, ALIVE_BATCH = 8, COHORT_MARGIN = 2 * DAY_MS, MIN_EVENTS = 8, MIN_GROUP_EVENTS = 6;
 function ssState(p) {
   if (blockedBy(p)) return 'unknown';
   if (p.status === 404 || p.status === 410) return 'gone';
   if (p.status !== 200) return 'unknown';
-  if (/class="ads_price"|class="ads_opt_name"/i.test(p.text)) return 'alive';
+  if (/class="ads_price"|class="ads_opt_name"/i.test(p.text)) return ssExpired(ssDates(p.text).updated, Date.now()) ? 'expired' : 'alive';
   if (!/\/msg\//.test(p.url || '')) return 'gone';
   return p.text.length > 2000 ? 'gone' : 'unknown';
 }
+/* the model year on an ss.com ad page */
+function ssYear(html) { const m = html.match(/id="tdo_18"[^>]*>\s*(?:<[^>]+>\s*)*((?:19|20)\d{2})/); return m ? +m[1] : null; }
 async function aliveTick(env, force) {
   if (!(await memInit(env))) return { ok: false, error: 'no_db' };
   const now = Date.now();
   if (!force) { const last = +(await kvGet(env, 'alive_at') || 0); if (now - last < 60000) return { ok: true, skipped: true }; }
   await kvSet(env, 'alive_at', now);
-  const pickSql = "SELECT id, u, gc FROM ads%IDX% WHERE gone IS NULL AND src = 'ss' AND u IS NOT NULL AND lt < ?1 AND (ck IS NULL OR ck < ?2) ORDER BY lt LIMIT ?3";
+  const pickSql = "SELECT id, u, gc, yr, ft, lt, ck FROM ads%IDX% WHERE gone IS NULL AND src = 'ss' AND u IS NOT NULL AND lt < ?1 AND (ck IS NULL OR ck < ?2) ORDER BY lt LIMIT ?3";
   let r;
   try { r = await env.DB.prepare(pickSql.replace('%IDX%', ' INDEXED BY ads_alive_ss')).bind(now - ALIVE_STALE, now - ALIVE_RETRY, ALIVE_BATCH).all(); }
   catch (e) { r = await env.DB.prepare(pickSql.replace('%IDX%', '')).bind(now - ALIVE_STALE, now - ALIVE_RETRY, ALIVE_BATCH).all(); }
   const rows = r.results || []; if (!rows.length) return { ok: true, idle: true };
   const res = await Promise.all(rows.map(async function (x) {
     if (!allowed(x.u)) return { x: x, s: 'unknown' };
-    try { return { x: x, s: ssState(await getPage(x.u, 60)) }; } catch (e) { return { x: x, s: 'unknown' }; }
+    try { const p = await getPage(x.u, 60), s = ssState(p), o = { x: x, s: s }; if (s === 'alive' || s === 'expired') { o.sd = Date.parse(ssDates(p.text).updated + ':00Z') || null; o.yr = ssYear(p.text); if (s === 'alive' && x.yr != null && o.yr != null && Math.abs(x.yr - o.yr) >= 2) o.s = 'other'; } return o; } catch (e) { return { x: x, s: 'unknown' }; }
   }));
   const out = { ok: true, checked: res.length, alive: 0, gone: 0, first: 0, unknown: 0 }, st = [];
   res.forEach(function (o) {
-    if (o.s === 'alive') { out.alive++; st.push(env.DB.prepare('UPDATE ads SET lt = ?2, ck = ?2, gc = NULL WHERE id = ?1 AND gone IS NULL').bind(o.x.id, now)); }
+    if (o.s === 'alive') { out.alive++; st.push(env.DB.prepare('UPDATE ads SET lt = ?2, ck = ?2, gc = NULL, sd = ?3 WHERE id = ?1 AND gone IS NULL').bind(o.x.id, now, o.sd)); }
+    else if (o.s === 'expired' || o.s === 'other') { out.gone++; st.push(goneAt(env, o.x, o.yr, (o.sd || now) + SS_AD_DAYS * DAY_MS, now)); }
     else if (o.s === 'gone') {
       if (o.x.gc && now - o.x.gc >= ALIVE_RETRY && now - o.x.gc < 3 * DAY_MS) { out.gone++; st.push(env.DB.prepare('UPDATE ads SET gone = ?2, ck = ?3 WHERE id = ?1 AND gone IS NULL').bind(o.x.id, o.x.gc, now)); }
       else { out.first++; st.push(env.DB.prepare('UPDATE ads SET gc = ?2, ck = ?2 WHERE id = ?1').bind(o.x.id, now)); }
@@ -1808,7 +1863,9 @@ function lifeStats(rows, trk, now) {
     const pd = f.posted ? Date.parse(f.posted) : NaN;
     if (!isNaN(pd) && pd + DAY_MS < t0) return;
     const start = !isNaN(pd) ? Math.min(f.ft, pd + DAY_MS / 2) : f.ft;
-    const ev = l.gone != null, end = ev ? Math.min(l.gone, (l.lt + l.gone) / 2) : l.lt;
+    const ev = l.gone != null, end = ev ? Math.min(l.gone, (l.lt + l.gone) / 2) : l.sd && l.ck === l.lt ? Math.max(l.sd, f.ft) : l.lt;
+    /* it left somewhere between the last sighting and "gone": when that gap is over a month the time is a guess, not a measurement */
+    if (ev && l.gone - l.lt > 31 * DAY_MS) return;
     const t = (end - start) / DAY_MS; if (!(t > 0)) return;
     since = since == null ? t0 : Math.min(since, t0);
     const o = { t: t, ev: ev }; all.push(o);
@@ -1836,7 +1893,7 @@ async function hMemory(env, q) {
   if (me && me.seller) { const r = await env.DB.prepare('SELECT id, src, title, yr, ft, fp, fkm, lt, lp, lkm, gone FROM ads WHERE seller = ?1 AND id IS NOT ?2 AND mk = ?3 AND md = ?4 AND (yr IS NULL OR ?5 IS NULL OR ABS(yr - ?5) <= 1) ORDER BY ft LIMIT 10').bind(me.seller, id, me.mk, me.md, me.yr).all(); out.seller = r.results || []; }
   const mk = memNorm(q.get('make') || (me && me.mk)), md = memNorm(q.get('model') || (me && me.md)), yr = parseInt(q.get('year') || (me && me.yr) || '', 10) || null;
   if (mk && md) {
-    const r = await env.DB.prepare("SELECT id, yr, fp, lp, fkm, ft, lt, gone, posted, cat, title FROM ads WHERE src = 'ss' AND mk = ?1 AND md = ?2 AND (?3 IS NULL OR yr IS NULL OR ABS(yr - ?3) <= 2) ORDER BY ft DESC LIMIT 4000").bind(mk, md, yr).all();
+    const r = await env.DB.prepare("SELECT id, yr, fp, lp, fkm, ft, lt, gone, posted, cat, title, ck, sd FROM ads WHERE src = 'ss' AND mk = ?1 AND md = ?2 AND (?3 IS NULL OR yr IS NULL OR ABS(yr - ?3) <= 2) ORDER BY ft DESC LIMIT 4000").bind(mk, md, yr).all();
     const rows = r.results || [], cats = Object.keys(rows.reduce(function (a, x) { if (x.cat) a[x.cat] = 1; return a; }, {})), tk = {};
     if (cats.length) {
       const qs = env.DB.prepare("SELECT cat, t FROM trk WHERE src = 'ss' AND cat IN (" + cats.map(function () { return '?'; }).join(',') + ')');
@@ -1955,10 +2012,10 @@ async function hTrend(env, q) {
   }
   /* the same ads: price now against 4 weeks ago */
   const t0 = now - 4 * WEEK, rel = [];
-  ids.forEach(function (id) { const a = ads[id]; if (a.ft <= t0 && a.lt >= now - 7 * DAY) { const p0 = priceAt(a, t0), p1 = priceAt(a, now); if (p0 && p1) rel.push(p1 / p0 - 1); } });
+  ids.forEach(function (id) { const a = ads[id]; if (a.ft <= t0 && a.lt >= now - 7 * DAY && !a.gone) { const p0 = priceAt(a, t0), p1 = priceAt(a, now); if (p0 && p1) rel.push(p1 / p0 - 1); } });
   /* price cuts in the last 30 days */
   let active = 0, cut = 0; const cuts = [];
-  ids.forEach(function (id) { const a = ads[id]; if (a.lt < now - 30 * DAY) return; active++; const p0 = priceAt(a, now - 30 * DAY) || (a.h[0] && a.h[0][1]), p1 = priceAt(a, now); if (p0 && p1 && p1 < p0 - 50) { cut++; cuts.push((p1 - p0) / p0 * 100); } });
+  ids.forEach(function (id) { const a = ads[id]; if (a.lt < now - 30 * DAY || a.gone) return; active++; const p0 = priceAt(a, now - 30 * DAY) || (a.h[0] && a.h[0][1]), p1 = priceAt(a, now); if (p0 && p1 && p1 < p0 - 50) { cut++; cuts.push((p1 - p0) / p0 * 100); } });
   return json(env, { ok: true, weeks: weeks, same: rel.length >= 5 ? { n: rel.length, pct: Math.round(med(rel) * 1000) / 10 } : { n: rel.length, pct: null },
     cuts: { active: active, n: cut, avg: cuts.length ? Math.round(med(cuts) * 10) / 10 : null }, tracked: ids.length });
 }
