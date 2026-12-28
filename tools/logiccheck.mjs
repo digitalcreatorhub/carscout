@@ -251,6 +251,9 @@ const SCEN = [
   { id: 'lv-expired', url: 'https://www.ss.com/msg/ru/transport/cars/audi/a6/zzexp1.html', price: 15200, extra: { expired: '2026-11-07' }, comps: { ss: items(20, 15500, 'ss'), D: items(20, 12000, 'as') },
     expect: v => [[/снято со списков ss\.lv/.test(v.notes) && /снято со списков ss\.lv/.test(v.life), 'a link of an ad that left the lists: the page says it is probably sold, in the notes and in the ad history', v.notes.slice(0, 300) + ' | ' + v.life.slice(0, 300)],
       [/рынк|справедлив/i.test(v.verdict), 'and the price is still analysed', v.verdict]] },
+  /* 28 Dec 2026: the browser may give an animation frame a time slightly before the start; the counting price then flashed as "-1 764 EUR" */
+  { id: 'count-up', lateClock: true, url: 'https://www.ss.com/msg/ru/transport/cars/audi/a6/zzcnt1.html', price: 15200, comps: { ss: items(20, 15500, 'ss'), D: items(20, 12000, 'as') },
+    expect: v => [[Array.isArray(v.neg) && !v.neg.length, 'the counting price never flashes a negative number', JSON.stringify(v.neg)]] },
   { id: 'ee-from-memory', url: 'https://autoportaal.ee/et/kasutatud-autod/136048', price: 15200, extra: { fromMemory: '2026-12-20' }, comps: { ss: items(20, 15500, 'ss'), D: items(20, 12000, 'as') },
     expect: v => [[/данные взяты из списка/.test(v.notes), 'an autoportaal.ee ad the site does not open: the page says the facts come from a list and from what day', v.notes.slice(0, 300)]] },
   { id: 'photo-gallery-refused', gallery: true, refuse: true, url: 'https://www.ss.com/msg/ru/transport/cars/audi/a6/zzgal02.html', price: 15200, images: PHOTOS5, comps: { ss: items(20, 15500, 'ss'), D: items(20, 12000, 'as') },
@@ -350,9 +353,13 @@ for (const sc of SCEN) {
       else if (x.pathname !== '/') body = { ok: false, error: 'test' };
       return r.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' }, body: JSON.stringify(body) });
     }
+    /* the text recognition of the photos (Tesseract from jsdelivr) reads them through the worker on purpose: kept out of the gallery scenarios, they count the gallery's own requests */
+    if (sc.gallery && /cdn\.jsdelivr\.net/.test(u)) return r.abort();
     if (/goatcounter|gc\.zgo\.at|fonts\.g/.test(u)) return r.abort();
     return r.continue();
   });
+  if (sc.lateClock) await pg.addInitScript(() => { const raf = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = f => raf(t => f(t - 300)); window.__neg = [];
+    new MutationObserver(l => l.forEach(m => { const x = (m.target.textContent || '').trim(); if (/^[-−]\d[\d\s.,]*€$/.test(x)) window.__neg.push(x); })).observe(document, { subtree: true, childList: true, characterData: true }); });
   if (sc.imports) await pg.addInitScript(a => { try { localStorage.setItem('carscout_imports', JSON.stringify(a.map(x => ({ ...x, at: Date.now() - 3600e3 })))); } catch (e) { } }, sc.imports);
   await pg.addInitScript(() => { try { localStorage.setItem('carscout_lang', 'ru'); localStorage.setItem('carscout_api', 'https://carscout.pmax70095.workers.dev'); } catch (e) { } });
   await pg.goto(SITE + (SITE.startsWith('file:') ? '' : '?r=' + Date.now()));
@@ -369,7 +376,7 @@ for (const sc of SCEN) {
   v.life = await t('#a-life', 2000); v.hist = await t('#a-hist', 300); v.body = await pg.evaluate(() => document.body.innerText.replace(/\s+/g, ' '));
   /* the photo gallery of the car card: what is in it, what was loaded, and one step of the arrow */
   const galRead = () => pg.evaluate(() => { const ph = document.querySelector('#a-car .ph'), g = ph && ph.querySelector('.gal'); return g ? { n: g.querySelectorAll('img').length, cnt: (ph.querySelector('.cnt') || {}).textContent || '', prevOff: !!(ph.querySelector('.gnav.prev') || {}).disabled, next: !!ph.querySelector('.gnav.next:not([hidden])') } : null; });
-  v.gal = await galRead(); v.imgReq = imgReq.length; v.pxReq = pxReq.length; v.compsAsked = compsAsked;
+  v.neg = await pg.evaluate(() => window.__neg || null); v.gal = await galRead(); v.imgReq = imgReq.length; v.pxReq = pxReq.length; v.compsAsked = compsAsked;
   v.panels = await pg.$$eval('#out section[id]', e => e.map(x => x.id)).catch(() => []);
   if (sc.gallery && v.gal && v.gal.next) { await pg.click('#a-car .gnav.next'); await pg.waitForTimeout(1200); v.gal2 = await galRead(); v.pxReq = pxReq.length; }
   /* layout: things that looked broken on a phone (a note squeezed into the icon column, a clipped table column, overlapping labels, the same country twice) */
