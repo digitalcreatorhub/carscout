@@ -666,4 +666,28 @@ const as24Page = (v = {}) => '<html><script id="__NEXT_DATA__" type="application
   check(rr[0] && rr[0].trim === true && rr[0].bad === false && rr[1] && rr[1].trim === false, 'agent on the phone, trim R-Line: the whole ad text is read (R-Line further down -> yes; Highline -> no)', rr);
 }
 
+/* =====================================================================================================================
+   11. open price data: EuroCarIndex (documented API, CC BY 4.0) and Eurostat. The answers below follow the published schema.
+   ===================================================================================================================== */
+{
+  const cases = [['BMW', '520', '5 Series'], ['BMW', 'X5', 'X5'], ['BMW', '3 sērija', '3 sērija'], ['BMW', '320d', '3 Series'], ['Mercedes-Benz', 'C220', 'C-Class'], ['Mercedes-Benz', 'E-Class', 'E-Class'], ['Mercedes-Benz', 'GLC250', 'GLC'], ['Mercedes-Benz', 'ML350', 'M-Class'],
+    ['Volkswagen', 'Golf 7', 'Golf'], ['Volkswagen', 'Passat Variant', 'Passat'], ['Volkswagen', 'Tiguan Allspace', 'Tiguan Allspace'], ['Tesla', 'Model 3', 'Model 3'], ['Audi', 'A6 Avant', 'A6'], ['Lexus', 'RX450h', 'RX'], ['Mazda', 'Mazda6', '6'], ['Land Rover', 'Range Rover Sport', 'Range Rover Sport']];
+  const bad = cases.filter(([a, b, w]) => { ctx.__a = a; ctx.__b = b; return P('eciModel(__a, __b)') !== w; }).map(([a, b, w]) => [a, b, w, (ctx.__a = a, ctx.__b = b, P('eciModel(__a, __b)'))]);
+  check(!bad.length, `model names for EuroCarIndex (eciModel): ${cases.length} cases`, bad);
+  const st = (cars, median, p25, p75) => ({ cars, dealers: 9, p10: null, p25, median, p75, p90: null, median_km: 90000, median_age_years: 6, price_cut_share: null, vat_deductible_share: null, median_net_of_deductible_vat: null, firm: cars >= 30 });
+  const U = 'https://eurocarindex.com/en/prices/volkswagen/golf/', m = (from, to) => ({ years: from ? { from, to } : null, fuel: 'diesel', km_band: '50-100k', power_band: null });
+  const ans = { make: 'volkswagen', model: 'golf', name: 'Volkswagen Golf', results: [{ country: 'DE', stats: st(120, 14500, 13200, 15900), matched: m(2018, 2018), widened: [], url: U + 'germany/' }, { country: 'EU', stats: st(900, 14900, 13500, 16500), matched: m(2018, 2018), widened: [], url: U },
+    { country: 'PT', stats: st(40, 17000, 15000, 19000), matched: m(null), widened: ['year'], url: U }, { country: 'IT', stats: st(40, 9000, 8000, 10000), matched: m(2012, 2018), widened: ['year'], url: 'https://evil.example/' }], not_published: [], data_date: '2026-12-28', source: 'EuroCarIndex', url: U };
+  const go = async (path, fake) => { ctx.__fake = fake; ctx.__asked = []; return JSON.parse(await W(`(function(){ const f0 = globalThis.fetch; globalThis.fetch = async function (u, o) { __asked.push([String(u), (o && o.body) || '', o && o.headers && o.headers['user-agent']]); const a = __fake(String(u)); return new Response(typeof a.b === 'string' ? a.b : JSON.stringify(a.b), { status: a.s || 200 }); };
+    return __worker.fetch(new Request('https://carscout.test${path}'), env, { waitUntil() {} }).then(function (r) { return r.text(); }).finally(function () { globalThis.fetch = f0; }); })()`)); };
+  let r = await go('/api/europe?make=Volkswagen&model=Golf%207&year=2018&fuel=diesel&km=92000&kw=85', () => ({ b: ans }));
+  const sent = JSON.parse(ctx.__asked[0][1]);
+  check(r.ok && r.rows.map(x => x.cc).join() === 'DE,EU' && r.rows[0].median === 14500 && r.rows[0].p25 === 13200 && r.rows[0].n === 120 && r.date === '2026-12-28' && r.licence === 'CC BY 4.0' && r.url === U, '/api/europe: medians per country with the source, the date and the licence; figures for other years are dropped', r);
+  check(ctx.__asked.length === 1 && ctx.__asked[0][0] === 'https://eurocarindex.com/api/v1/tools/get_used_car_prices' && sent.model === 'Golf' && sent.year === 2018 && sent.fuel === 'diesel' && sent.mileage_km === 75000 && sent.power_kw === 85 && /^CarScout\//.test(ctx.__asked[0][2]), '/api/europe: one question to the documented address, CarScout says who it is', ctx.__asked);
+  r = await go('/api/europe?make=Volkswagen&model=Zzz&year=2018', () => ({ s: 400, b: { error: 'unknown_model', suggestions: ['Golf'] } })); check(r.ok === false && r.error === 'not_found', '/api/europe: an unknown model is "not found", no other model is used instead', r);
+  r = await go('/api/europe?make=Volkswagen&model=Golf&year=2018', () => ({ s: 429, b: 'slow down' })); check(r.ok === false && r.error === 'source_down', '/api/europe: a source that does not answer is said plainly', r);
+  const est = { updated: '2026-12-17T11:00:00+0100', value: { 0: 103.49, 1: 103.18, 2: 99, 3: 98, 4: 97.88 }, dimension: { geo: { category: { index: { DE: 0, EU27_2020: 1, LV: 2 } } }, time: { category: { index: { '2026-10': 0, '2026-11': 1 } } } } };
+  r = await go('/api/priceindex', () => ({ b: est })); check(r.ok && r.series.DE.join() === '103.49,103.18' && r.series.EU.join() === '99,98' && r.series.LV[0] === 97.88 && r.series.LV[1] === null && r.to === '2026-11' && r.source === 'Eurostat', '/api/priceindex: the Eurostat table is read by country and month (a missing month stays empty)', r);
+}
+
 finish();

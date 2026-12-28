@@ -8,13 +8,15 @@
  *   /api/listing?url=       facts from one listing page
  *   /api/comps?source=ss|as24de&make=&model=&year=&ssPath=
  *                           real similar listings from ss.com (Latvia) or AutoScout24 (Germany)
+ *   /api/europe?make=&model=&year=&fuel=&km=&kw=   typical prices in 8 European countries (EuroCarIndex, open data)
+ *   /api/priceindex         how prices of used cars moved (Eurostat index)
  *   /api/search?url=        any pasted search results page (autoplius, auto24, otomoto, ...)
  *   /api/debug?url=         what the worker actually received (use it when a site stops working)
  *
  * Settings (Workers > your worker > Settings > Variables):
  *   ALLOW_ORIGIN  optional, e.g. https://yourname.github.io  (default: any origin)
  */
-const VERSION = '1.8.0';
+const VERSION = '1.9.0';
 
 const HOSTS = [
   /(^|\.)ss\.(com|lv)$/, /(^|\.)autoplius\.lt$/, /(^|\.)autogidas\.lt$/, /(^|\.)auto24\.(ee|lv|lt|fi|ru)$/,
@@ -1815,6 +1817,7 @@ async function dbCleanup(env, force) {
     out.hist += (res[0] && res[0].meta && res[0].meta.changes) || 0; out.ads += (res[1] && res[1].meta && res[1].meta.changes) || 0;
   }
   try { const r = await env.DB.prepare('DELETE FROM pinbox WHERE t < ?1').bind(now - GC_INBOX).run(); out.inbox = (r && r.meta && r.meta.changes) || 0; } catch (e) { }
+  try { await env.DB.prepare('DELETE FROM eu WHERE t < ?1').bind(now - 14 * 86400000).run(); } catch (e) { }   // open price data kept for a day, thrown away after 14
   try { const r = await env.DB.prepare('DELETE FROM sess WHERE t < ?1').bind(now - GC_SESS).run(); out.sess = (r && r.meta && r.meta.changes) || 0; } catch (e) { }   // the table exists only after the first sign-in   // the table exists only after the first phone subscription
   return out;
 }
@@ -2349,6 +2352,81 @@ async function hSyncPost(env, request) {
   return json(env, { ok: false, error: 'busy' }, 409);
 }
 
+/* ================= open price data for Europe =================
+   No car site is read here. Two sources that allow everyone to use their figures:
+   - EuroCarIndex (eurocarindex.com): documented public API without a key; medians of dealer asking prices in AT, BE, DE, ES, FR, IT, NL, PT and all eight together.
+     Licence of the statistics: CC BY 4.0 (terms read on 28 Dec 2026): name the source, link to the page used. Its "API is not for crawling" (robots.txt): one question per
+     check of a car, the answer is kept a day, nothing is collected in advance.
+   - Eurostat, HICP "second-hand motor cars" (CP07112): the official monthly price index per country, free to reuse with the source named.
+   Answers are kept in D1 (table eu) a day / a week; when a source does not answer, the last answer (up to 14 days) is used and says its own date. */
+const ECI = 'https://eurocarindex.com', ECI_CC = { AT: 1, BE: 1, DE: 1, ES: 1, FR: 1, IT: 1, NL: 1, PT: 1, EU: 1 };
+const EU_UA = 'CarScout/1.9 (+https://digitalcreatorhub.github.io/carscout/)';
+const EU_DAY = 86400000, EU_STALE = 14 * EU_DAY;
+const EST_URL = 'https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/prc_hicp_minr?format=JSON&lang=EN&geo=LV&geo=DE&geo=EU27_2020&coicop18=CP07112&unit=I25&sinceTimePeriod=2016-01';
+let EU_READY = false;
+async function euInit(env) {
+  if (!(await memInit(env))) return false; if (EU_READY) return true;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS eu(k TEXT PRIMARY KEY, v TEXT, t INT)').run(); EU_READY = true; return true;
+}
+/* fn() -> data or null; keeps good answers, falls back to the last good one */
+async function euCached(env, key, ttl, fn) {
+  const db = await euInit(env).catch(function () { return false; }), now = Date.now(); let old = null;
+  if (db) { try { const r = await env.DB.prepare('SELECT v, t FROM eu WHERE k = ?1').bind(key).first(); if (r) { old = { v: JSON.parse(r.v), t: r.t }; if (now - r.t < ttl) return old.v; } } catch (e) { } }
+  let v = null; try { v = await fn(); } catch (e) { }
+  if (v) { if (db) { try { await env.DB.prepare('INSERT INTO eu(k, v, t) VALUES(?1, ?2, ?3) ON CONFLICT(k) DO UPDATE SET v = excluded.v, t = excluded.t').bind(key, JSON.stringify(v), now).run(); } catch (e) { } } return v; }
+  return old && now - old.t < EU_STALE ? old.v : null;
+}
+/* the model names EuroCarIndex uses are model lines: "520" -> "5 Series", "C220" -> "C-Class", "Golf 7" -> "Golf" */
+function eciModel(make, model) {
+  const mk = String(make || '').toLowerCase(); let m = String(model || '').trim(), x;
+  if (/^bmw/.test(mk)) { if ((x = m.match(/^([1-8])\d{2}/))) return x[1] + ' Series'; if ((x = m.match(/^([1-8])[\s-]*(?:series|serie|reihe|er\b)/i))) return x[1] + ' Series'; }
+  if (/^mercedes/.test(mk)) { if ((x = m.match(/^([a-z]{1,3})[\s-]?(?:\d{2,3}|class|klasse|klass)/i))) { const l = x[1].toUpperCase(); return l === 'ML' ? 'M-Class' : l.length === 1 ? l + '-Class' : l; } }
+  if (/^lexus/.test(mk) && (x = m.match(/^([a-z]{2})[\s-]?\d{3}/i))) return x[1].toUpperCase();
+  if (/^mazda/.test(mk)) m = m.replace(/^mazda[\s-]*/i, '');
+  const w = m.split(/\s+/), vw = /^(?:volkswagen|vw)$/.test(mk);   // a number after the name is a generation only for Volkswagen (Golf 7), not for "Model 3"
+  while (w.length > 1 && (/^(?:variant|combi|kombi|avant|sw|touring|wagon|estate|sedan|limousine|limo|sportback|hatchback|tourer|break|grandtour)$/i.test(w[w.length - 1]) || (vw && /^(?:b?\d|mk\d|[ivx]{1,4})$/i.test(w[w.length - 1])))) w.pop();
+  return w.join(' ');
+}
+const ECI_KM = [[25000, 15000], [50000, 38000], [100000, 75000], [150000, 125000], [Infinity, 200000]];
+async function eciAsk(body) {
+  const r = await fetch(ECI + '/api/v1/tools/get_used_car_prices', { method: 'POST', headers: { 'content-type': 'application/json', 'accept': 'application/json', 'user-agent': EU_UA }, body: JSON.stringify(body) });
+  let j = null; try { j = await r.json(); } catch (e) { } return { status: r.status, j: j };
+}
+async function hEurope(env, q) {
+  const make = String(q.get('make') || '').trim().slice(0, 40), model = String(q.get('model') || '').trim().slice(0, 40), year = parseInt(q.get('year') || '', 10) || null;
+  if (!make || !model || !(year >= 1990 && year <= 2035)) return json(env, { ok: false, error: 'need_model' }, 400);
+  const FU = { petrol: 'petrol', diesel: 'diesel', electric: 'bev', phev: 'phev', hev: 'hev', lpg: 'lpg' }, fuel = FU[q.get('fuel')] || '';
+  const km = parseInt(q.get('km') || '', 10), kmv = km >= 0 ? ECI_KM.filter(function (b) { return km < b[0]; })[0][1] : null;
+  const kw = parseInt(q.get('kw') || '', 10), kwv = kw >= 20 && kw <= 900 ? Math.round(kw / 5) * 5 : null, md = eciModel(make, model);
+  const key = ['eci1', make, md, year, fuel, kmv || '', kwv || ''].join('|').toLowerCase(); let why = '';
+  const got = await euCached(env, key, EU_DAY, async function () {
+    const body = { make: make, model: md, year: year, lang: 'en' }; if (fuel) body.fuel = fuel; if (kmv) body.mileage_km = kmv; if (kwv) body.power_kw = kwv;
+    const a = await eciAsk(body);
+    if (a.status === 400) return { none: true, sug: ((a.j && a.j.suggestions) || []).slice(0, 5) };
+    if (a.status !== 200 || !a.j || !Array.isArray(a.j.results)) { why = 'HTTP ' + a.status; return null; }
+    const rows = a.j.results.filter(function (x) { return x && ECI_CC[x.country] && x.stats && x.stats.median > 0; }).map(function (x) {
+      const s = x.stats, m = x.matched || {};
+      return { cc: x.country, n: s.cars, dealers: s.dealers, p25: s.p25, median: s.median, p75: s.p75, km: s.median_km, firm: !!s.firm, yf: m.years ? m.years.from : null, yt: m.years ? m.years.to : null, fuel: m.fuel || null, kmBand: m.km_band || null, kwBand: m.power_band || null, widened: x.widened || [], url: /^https:\/\/eurocarindex\.com\//.test(x.url || '') ? x.url : null };
+    /* a figure for all registration years, or for years far from this car's, says nothing about this car */
+    }).filter(function (x) { return x.yf && x.yf >= year - 1 && x.yt <= year + 1; });
+    return { name: a.j.name || (make + ' ' + md), date: a.j.data_date || null, url: /^https:\/\/eurocarindex\.com\//.test(a.j.url || '') ? a.j.url : ECI + '/en/prices/', rows: rows };
+  });
+  if (!got) return json(env, { ok: false, error: 'source_down', message: 'EuroCarIndex did not answer' + (why ? ' (' + why + ')' : '') + '.' });
+  if (got.none || !got.rows.length) return json(env, { ok: false, error: 'not_found', model: md, suggestions: got.sug || undefined, message: 'EuroCarIndex has no figure for this model and year.' });
+  return json(env, Object.assign({ ok: true, source: 'EuroCarIndex', licence: 'CC BY 4.0' }, got));
+}
+/* how prices of used cars moved: monthly index, 2025 = 100 */
+function estSeries(j) {
+  if (!j || !j.value || !j.dimension) return null;
+  const g = j.dimension.geo.category.index, t = j.dimension.time.category.index, T = Object.keys(t).sort(function (a, b) { return t[a] - t[b]; }), nT = T.length, out = {};
+  Object.keys(g).forEach(function (c) { out[c === 'EU27_2020' ? 'EU' : c] = T.map(function (x) { const v = j.value[g[c] * nT + t[x]]; return v > 0 ? v : null; }); });
+  return nT ? { from: T[0], to: T[nT - 1], months: T, series: out, updated: String(j.updated || '').slice(0, 10) } : null;
+}
+async function hPriceIndex(env) {
+  const d = await euCached(env, 'est1', 7 * EU_DAY, async function () { const r = await fetch(EST_URL, { headers: { 'accept': 'application/json', 'user-agent': EU_UA } }); return r.status === 200 ? estSeries(await r.json()) : null; });
+  return d ? json(env, Object.assign({ ok: true, source: 'Eurostat', what: 'HICP, second-hand motor cars (CP07112), 2025=100', url: 'https://ec.europa.eu/eurostat/databrowser/view/prc_hicp_minr/default/table' }, d)) : json(env, { ok: false, error: 'source_down', message: 'Eurostat did not answer.' });
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(env) });
@@ -2365,9 +2443,11 @@ export default {
     if (request.method === 'POST' && u.pathname === '/api/watch') { try { return await hWatchSave(env, u.searchParams, request); } catch (e) { return json(env, { ok: false, error: 'worker_error', message: String(e && e.message || e) }, 500); } }
     if (request.method !== 'GET') return json(env, { ok: false, error: 'method' }, 405);
     try {
-      if (u.pathname === '/' || u.pathname === '') return json(env, { ok: true, name: 'CarScout Live worker', version: VERSION, photoAI: !!(env && env.AI && typeof env.AI.run === 'function'), endpoints: ['/api/listing', '/api/import', '/api/seller', '/api/comps', '/api/memory', '/api/search', '/api/img', '/api/photogen', '/api/debug'] });
+      if (u.pathname === '/' || u.pathname === '') return json(env, { ok: true, name: 'CarScout Live worker', version: VERSION, photoAI: !!(env && env.AI && typeof env.AI.run === 'function'), endpoints: ['/api/listing', '/api/import', '/api/seller', '/api/comps', '/api/europe', '/api/priceindex', '/api/memory', '/api/search', '/api/img', '/api/photogen', '/api/debug'] });
       if (u.pathname === '/api/listing') return await hListing(env, u.searchParams, ctx);
       if (u.pathname === '/api/comps') return await hComps(env, u.searchParams, ctx);
+      if (u.pathname === '/api/europe') return await hEurope(env, u.searchParams);
+      if (u.pathname === '/api/priceindex') return await hPriceIndex(env);
       if (u.pathname === '/api/memory') return await hMemory(env, u.searchParams);
       if (u.pathname === '/api/trend') return await hTrend(env, u.searchParams);
       if (u.pathname === '/api/watch') return await hWatchGet(env, u.searchParams);
