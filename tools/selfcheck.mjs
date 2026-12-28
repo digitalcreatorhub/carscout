@@ -110,6 +110,7 @@ for (const [source, extra] of [['autoplius', {}], ['autoportaal', {}], ['auto24'
   const L = l.listing || {};
   const miss = (source === 'as24' || source === 'autoportaal' || source === 'auto24' ? ['make', 'model', 'year', 'asking_price', 'mileage_km', 'fuel', 'gearbox', 'engine_l'] : ['make', 'year', 'asking_price']).filter(k => L[k] == null);
   if (source === 'as24' && L.model && L.make && L.model === L.make) miss.push('model=make');
+  if (source === 'autoportaal' && (l.error === 'blocked' || l.fromMemory)) { warns.push(`- listing autoportaal: the site shows a bot check to servers on single ads (not a parsing error); facts from CarScout memory: ${l.fromMemory ? 'yes, seen ' + l.fromMemory : 'no'}`); continue; }
   if (miss.length) bad(`listing ${source} ${it.url}`, 'not read: ' + miss.join(', ') + (l.error ? ' (' + l.error + ')' : ''));
   else good(`listing ${source}: ok`);
 }
@@ -151,7 +152,9 @@ for (const [source, extra] of [['autoplius', {}], ['autoportaal', {}], ['auto24'
       for (const [source, extra] of [['ss', {}], ['autoportaal', {}], ['as24', { cy: 'D' }]]) { const j = await get('/api/comps', Object.assign({ source, make: mk, model: md, year: '' }, extra)); r.push(j.ok && (j.items || []).length ? source : null); }
       if (r.some(Boolean)) found++; else miss.push(`${mk} ${md}`);
     }
-    if (miss.length) bad('picker names', 'not found on ss.lv, autoportaal.ee or AutoScout24: ' + miss.join(', '));
+    /* a rare model (Toyota Picnic, Tesla Cybertruck) may simply not be on sale today: one to three misses are a note, more mean a broken search */
+    if (miss.length > 3) bad('picker names', 'not found on ss.lv, autoportaal.ee or AutoScout24: ' + miss.join(', '));
+    else if (miss.length) warns.push('- picker names: no ads today for ' + miss.join(', '));
     else good(`picker names: ${found} of ${sample.length} sampled models found`);
   }
 }
@@ -160,6 +163,14 @@ for (const [source, extra] of [['autoplius', {}], ['autoportaal', {}], ['auto24'
 {
   const k = await get('/api/push/key', {}); const t = await get('/api/push/tick', {}, 120000);
   if (!k.ok || !k.key) bad('push key', k.error || 'no key'); else if (!t.ok) bad('push tick', t.error || JSON.stringify(t)); else good('push: key and queue ok' + (t.idle ? ' (nothing to check)' : ' (checked ' + t.part + ')'));
+}
+
+// 8b. the memory is learning: ads that left ss.lv are noticed (from October to December 2026 none was, and nobody saw it: every figure about time on sale was silently empty)
+{
+  const r = [];
+  for (const [make, model] of [['Audi', 'A6'], ['Volkswagen', 'Golf'], ['Volvo', 'XC60'], ['BMW', '320'], ['Toyota', 'RAV4'], ['Škoda', 'Octavia']]) { const m = (await get('/api/memory', { make, model })).market || {}; r.push([make + ' ' + model, m.tracked || 0, m.events || 0, m.days]); }
+  const ev = r.reduce((a, x) => a + x[2], 0), txt = r.map(x => `${x[0]} ${x[2]} left of ${x[1]}${x[3] != null ? ', median ' + x[3] + ' days' : ''}`).join('; ');
+  if (!r.some(x => x[1] > 100)) bad('memory', 'no tracked ads: ' + txt); else if (ev < 10) bad('memory: ads that left ss.lv are not noticed', txt); else good('memory: ' + txt);
 }
 
 // 9. the published page is the latest version from the repository

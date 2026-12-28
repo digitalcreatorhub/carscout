@@ -52,9 +52,9 @@ check(q("SELECT name FROM sqlite_master WHERE name = 'trk'").length === 1, 'the 
 
 /* ---------- 2. saving a whole category list starts watching that category ---------- */
 const items = (cat, n, ids) => Array.from({ length: n }, (_, k) => ({ url: catUrl(cat, ids ? ids[k] : 'a' + k + 'bcd'), price: 9000 + k * 100, km: 150000, year: 2015, title: 'Golf 1.6 TDI ' + k }));
-await W(`memSave(env, memRowsFromItems(${JSON.stringify(items('volkswagen/golf-7', 6))}, 'Volkswagen', 'Golf', 'ss'))`);
+await W(`memSave(env, memRowsFromItems(${JSON.stringify(items('volkswagen/golf-7', 9))}, 'Volkswagen', 'Golf', 'ss'))`);
 const trk = q('SELECT cat, t FROM trk');
-check(trk.length === 1 && trk[0].cat === 'volkswagen/golf-7' && trk[0].t === T0, 'a list of 6 ads starts watching its category', trk);
+check(trk.length === 1 && trk[0].cat === 'volkswagen/golf-7' && trk[0].t === T0, 'a list of 9 ads starts watching its category', trk);
 const a0 = q("SELECT u, cat FROM ads WHERE id = 'ss:a0bcd'")[0];
 check(a0 && a0.cat === 'volkswagen/golf-7' && /golf-7\/a0bcd\.html$/.test(a0.u), 'the ad address and category are stored', a0);
 await W(`memSave(env, memRowsFromItems(${JSON.stringify(items('audi/a6', 1, ['zzz11']))}, 'Audi', 'A6', 'ss'))`);
@@ -66,12 +66,12 @@ check(W("ssCat('https://www.ss.com/msg/ru/transport/cars/others/abcd.html')") ==
 /* ---------- 3. the "is it still there" check ---------- */
 DB.raw.exec("DELETE FROM ads WHERE id IN ('ss:old01', 'ss:zzz11')");
 T.now = T0 + 5 * DAY;
-for (let k = 0; k < 6; k++) pages[catUrl('volkswagen/golf-7', 'a' + k + 'bcd')] = { status: 200, body: aliveHtml };
+for (let k = 0; k < 9; k++) pages[catUrl('volkswagen/golf-7', 'a' + k + 'bcd')] = { status: 200, body: aliveHtml };
 pages[catUrl('volkswagen/golf-7', 'a1bcd')] = { status: 200, body: removedHtml };   // looks removed
 pages[catUrl('volkswagen/golf-7', 'a2bcd')] = { status: 404, body: '' };            // removed
 pages[catUrl('volkswagen/golf-7', 'a3bcd')] = { status: 403, body: 'denied' };      // the site refused us
 let r = await W('aliveTick(env, true)');
-check(r.checked === 5 && r.alive === 2 && r.first === 2 && r.unknown === 1, 'first check: 2 alive, 2 look removed (first look), 1 refused', r);
+check(r.checked === 8 && r.alive === 5 && r.first === 2 && r.unknown === 1, 'first check: 5 alive, 2 look removed (first look), 1 refused', r);
 check(q("SELECT COUNT(*) AS n FROM ads WHERE gone IS NOT NULL")[0].n === 0, 'nothing is called gone after one look');
 const alive = q("SELECT lt FROM ads WHERE id = 'ss:a0bcd'")[0];
 check(alive.lt === T.now, 'an ad found alive is marked seen now', alive);
@@ -99,6 +99,58 @@ check(a2.gone === null && a2.gc === null, 'an ad that comes back is not gone', a
 /* the check must not read the old ads of other sites again on every run (the free D1 plan allows 5 million rows read a day) */
 const planAlive = q("EXPLAIN QUERY PLAN SELECT id, u, gc FROM ads INDEXED BY ads_alive_ss WHERE gone IS NULL AND src = 'ss' AND u IS NOT NULL AND lt < 1 AND (ck IS NULL OR ck < 1) ORDER BY lt LIMIT 5");
 check(q("SELECT name FROM sqlite_master WHERE name = 'ads_alive_ss'").length === 1 && /ads_alive_ss/.test(JSON.stringify(planAlive)), 'the "is it still there" pick reads only ss.com ads with an address, through its own small index', planAlive);
+
+/* ---------- 3b. ss.com keeps the page of an ad open after it left the lists (21 days after the last raise) ---------- */
+const adPage = (raised, year = 2015, price = '9 000 €') => { const d = new Date(raised).toISOString(); return `<html><td class="ads_opt_name">Год выпуска:</td><td class="ads_opt" id="tdo_18" nowrap>\r\n ${year} июнь</td><td class="ads_price">${price}</td><td class="msg_footer">Дата: ${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)} ${d.slice(11, 16)}</td></html>`; };
+check(W(`ssYear(${JSON.stringify(adPage(T.now))})`) === 2015, 'the model year is read from an ad page');
+check(W(`ssExpired('2026-12-07T10:48', Date.UTC(2026, 11, 28, 10))`) === null, 'raised 21 days ago to the hour: still on sale (a day of margin)');
+check(W(`ssExpired('2026-10-17T18:40', Date.UTC(2026, 11, 28, 10))`) === Date.UTC(2026, 10, 7, 18, 40), 'raised in October: off the lists 21 days later');
+check(W(`ssExpired(null, Date.now())`) === null, 'no date on the page: nothing is claimed');
+{
+  const put = (id, o) => { const x = { yr: 2015, ft: T.now - 60 * DAY, lt: T.now - 6 * DAY, ck: null, ...o }; DB.raw.prepare('INSERT INTO ads(id, src, mk, md, yr, title, ft, fp, fkm, lt, lp, lkm, u, cat, ck) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('ss:' + id, 'ss', 'skoda', 'karoq', x.yr, id, x.ft, 9000, 150000, x.lt, 9000, 150000, catUrl('skoda/karoq', id), 'skoda/karoq', x.ck); };
+  DB.raw.exec("UPDATE ads SET ck = " + T.now + ", lt = " + T.now + " WHERE gone IS NULL");
+  put('fresh1', {}); pages[catUrl('skoda/karoq', 'fresh1')] = { status: 200, body: adPage(T.now - 10 * DAY) };
+  put('stale1', { lt: T.now - 5 * DAY, ck: T.now - 5 * DAY }); pages[catUrl('skoda/karoq', 'stale1')] = { status: 200, body: adPage(T.now - 50 * DAY) };
+  put('other1', { yr: 2018 }); pages[catUrl('skoda/karoq', 'other1')] = { status: 200, body: adPage(T.now - 200 * DAY, 2000, '1 350 €') };
+  put('other2', { yr: 2018 }); pages[catUrl('skoda/karoq', 'other2')] = { status: 200, body: adPage(T.now - 2 * DAY, 2009) };
+  const e = await W('aliveTick(env, true)'), g1 = (id) => q("SELECT ft, lt, gone, sd FROM ads WHERE id = 'ss:" + id + "'")[0];
+  check(e.checked === 4 && e.alive === 1 && e.gone === 3, 'expired and reused pages count as gone at the first look, a fresh one stays', e);
+  const near = (a, b) => Math.abs(a - b) < 60000, s1 = g1('stale1'), o1 = g1('other1');
+  check(near(s1.gone, T.now - 29 * DAY) && near(s1.lt, T.now - 50 * DAY), 'an expired ad left 21 days after its last raise, and the false "seen alive" mark of the old check is undone', s1);
+  check(o1.gone === T.now && o1.lt === T.now - 6 * DAY, 'an older ad of another car at the same address: ours left between the last sighting and now', o1);
+  check(g1('other2').gone === T.now, 'a newer ad of another car at the same address: ours is gone too', g1('other2'));
+  const fr = g1('fresh1'); check(fr.gone === null && near(fr.sd, T.now - 10 * DAY), 'a live ad keeps its last raise date', fr);
+
+  /* the same address given to another car: two histories, not a price crash */
+  const u = catUrl('audi/a6', 'reuse1'), one = (o) => W(`memSave(env, memRowsFromItems(${JSON.stringify([{ url: u, title: 'A6', ...o }])}, 'Audi', 'A6', 'ss'))`);
+  await one({ price: 14900, km: 227000, year: 2018 }); T.now += DAY; await one({ price: 14500, km: 227000, year: 2018 }); T.now += DAY; await one({ price: 1350, km: 451000, year: 2000 });
+  const now2 = q("SELECT fp, lp, yr, n FROM ads WHERE id = 'ss:reuse1'")[0], old = q("SELECT id, lp, gone FROM ads WHERE id LIKE 'ss:reuse1~%'")[0];
+  check(now2.fp === 1350 && now2.yr === 2000 && now2.n === 1, 'a reused address starts a new car from zero', now2);
+  check(old && old.lp === 14500 && old.gone === T.now, 'the previous car is kept aside as gone with its own last price', old);
+  check(q("SELECT COUNT(*) AS n FROM hist WHERE id = 'ss:reuse1'")[0].n === 1 && old && q('SELECT COUNT(*) AS n FROM hist WHERE id = ?', old.id)[0].n === 2, 'each car has its own price history');
+  T.now += DAY; await one({ price: 1100, km: 452000, year: 2000 });
+  check(q("SELECT fp, lp FROM ads WHERE id = 'ss:reuse1'")[0].fp === 1350 && q("SELECT COUNT(*) AS n FROM ads WHERE id LIKE 'ss:reuse1%'")[0].n === 2, 'an ordinary price cut of the same car is still a price cut');
+
+  /* what the app gets when such a link is pasted */
+  const wait = []; ctx.cx = { waitUntil: (p) => wait.push(p) };
+  const full = (raised) => `<html><table class="options_list"><tr><td class="ads_opt_name">Марка</td><td class="ads_opt" id="tdo_31">Audi A6</td></tr><tr><td class="ads_opt_name">Год выпуска:</td><td class="ads_opt" id="tdo_18">2015 июнь</td></tr><tr><td class="ads_opt_name">Пробег, км:</td><td class="ads_opt" id="tdo_16">150 000</td></tr></table>` + adPage(raised) + '</html>';
+  for (const [id, days] of [['paste1', 40], ['paste2', 3]]) { pages[catUrl('audi/a6', id)] = { status: 200, body: full(T.now - days * DAY) }; put(id, { lt: T.now - DAY }); }
+  const ask = async (id) => { ctx.qq = new URLSearchParams({ url: catUrl('audi/a6', id) }); const j = await (await W('hListing(env, qq, cx)')).json(); await Promise.all(wait); return j; };
+  const p1 = await ask('paste1'), p2 = await ask('paste2');
+  check(p1.ok && p1.listing.asking_price === 9000 && p1.expired === new Date(T.now - 19 * DAY).toISOString().slice(0, 10), 'a pasted link of an expired ad: the facts are read and "expired" says when it left', [p1.ok, p1.expired]);
+  check(g1('paste1').gone != null, 'and the memory marks it gone instead of "seen today"', g1('paste1'));
+  check(p2.ok && p2.expired === undefined && g1('paste2').gone === null, 'a pasted link of a live ad is not touched', p2.expired);
+
+  /* autoportaal.ee refuses single ad pages: the facts of the list are used, never an old or unknown ad */
+  const ee = (n) => 'https://autoportaal.ee/et/kasutatud-autod/' + n, block = { status: 403, body: 'Just a moment...' };
+  await W(`memSave(env, memRowsFromItems(${JSON.stringify([{ url: ee(777001), price: 10600, km: 150358, year: 2021, title: 'Peugeot Rifter · 1.5, 96 kW' }])}, 'Peugeot', 'Rifter', 'autoportaal'))`);
+  const askEE = async (n) => { pages[ee(n)] = block; ctx.qq = new URLSearchParams({ url: ee(n) }); return (await W('hListing(env, qq, cx)')).json(); };
+  const e1 = await askEE(777001), e2 = await askEE(777002);
+  check(e1.ok && e1.fromMemory && e1.listing.make === 'Peugeot' && e1.listing.model === 'Rifter' && e1.listing.asking_price === 10600 && e1.listing.engine_l === 1.5 && e1.listing.country === 'EE', 'autoportaal.ee refuses the page: the facts seen in its list are used, with the date', e1);
+  check(e2.ok === false && e2.error === 'blocked', 'an ad CarScout never saw stays "blocked"', e2);
+  T.now += 31 * DAY; const e3 = await askEE(777001); check(e3.ok === false, 'facts older than 30 days are not used', e3); T.now -= 31 * DAY;
+  DB.raw.exec("DELETE FROM ads WHERE id LIKE 'ss:reuse1%' OR id LIKE 'ss:paste%' OR id LIKE 'ee:%' OR cat = 'skoda/karoq'"); DB.raw.exec("DELETE FROM trk WHERE cat IN ('skoda/karoq', 'audi/a6')");
+}
 
 /* ---------- 4. survival numbers ---------- */
 const obs = [3, 5, 5, 8, 12, 12, 15, 20, 22, 30].map(t => ({ t, ev: true })).concat([7, 9, 14, 18, 25, 28, 35, 40, 45, 50].map(t => ({ t, ev: false })));

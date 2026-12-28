@@ -111,7 +111,8 @@ for (const [code, sub] of Object.entries(state.subs).slice(0, 100)) {
     const st = sub.favs[f.url] || { p: f.price || null, gone: false };
     const j = await get('/api/listing', { url: f.url }, 40000);
     const np = j && j.listing && j.listing.asking_price;
-    if (np > 0) {
+    if (j && j.expired) { if (!st.gone) { st.gone = true; msgs.push('🚫 ' + t.gone + ': ' + esc(f.title) + '\n' + f.url); } }
+    else if (np > 0) {
       if (st.p && np < st.p - 50) msgs.push('📉 <b>' + t.drop + '</b>: ' + esc(f.title) + '\n' + eur(st.p) + ' → <b>' + eur(np) + '</b> (−' + eur(st.p - np) + ')\n' + f.url);
       st.p = np; st.gone = false;
     } else if (j && j.ok === false && (j.error === 'not_found' || j.removed) && !st.gone) { st.gone = true; msgs.push('🚫 ' + t.gone + ': ' + esc(f.title) + '\n' + f.url); }
