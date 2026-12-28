@@ -141,17 +141,8 @@ check(W(`ssExpired(null, Date.now())`) === null, 'no date on the page: nothing i
   check(g1('paste1').gone != null, 'and the memory marks it gone instead of "seen today"', g1('paste1'));
   check(p2.ok && p2.expired === undefined && g1('paste2').gone === null, 'a pasted link of a live ad is not touched', p2.expired);
 
-  /* autoportaal.ee refuses single ad pages: the facts of the list are used, never an old or unknown ad */
-  const ee = (n) => 'https://autoportaal.ee/et/kasutatud-autod/' + n, block = { status: 403, body: 'Just a moment...' };
-  await W(`memSave(env, memRowsFromItems(${JSON.stringify([{ url: ee(777001), price: 10600, km: 150358, year: 2021, title: 'Peugeot Rifter · 1.5, 96 kW' }])}, 'Peugeot', 'Rifter', 'autoportaal'))`);
-  const askEE = async (n) => { pages[ee(n)] = block; ctx.qq = new URLSearchParams({ url: ee(n) }); return (await W('hListing(env, qq, cx)')).json(); };
-  const e1 = await askEE(777001), e2 = await askEE(777002);
-  check(e1.ok && e1.fromMemory && e1.listing.make === 'Peugeot' && e1.listing.model === 'Rifter' && e1.listing.asking_price === 10600 && e1.listing.engine_l === 1.5 && e1.listing.country === 'EE', 'autoportaal.ee refuses the page: the facts seen in its list are used, with the date', e1);
-  check(e2.ok === false && e2.error === 'blocked', 'an ad CarScout never saw stays "blocked"', e2);
-  const lang = ['ru/poderzhannye-avtomobili', 'en/used-cars', 'lv/used-cars'].map(x => 'https://autoportaal.ee/' + x + '/777001'), got = [];
-  for (const u of lang) { pages[u] = block; ctx.qq = new URLSearchParams({ url: u }); got.push(await (await W('hListing(env, qq, cx)')).json()); }
-  check(got.every(j => j.ok && j.listing.asking_price === 10600), 'the same autoportaal.ee ad is found by its Russian, English and Latvian address too', got.map(j => j.error));
-  T.now += 31 * DAY; const e3 = await askEE(777001); check(e3.ok === false, 'facts older than 30 days are not used', e3); T.now -= 31 * DAY;
+  /* only ss.lv is opened: an ad address of any other site is answered without touching the site or the memory */
+  { ctx.qq = new URLSearchParams({ url: 'https://autoportaal.ee/et/kasutatud-autod/777001' }); const o = await (await W('hListing(env, qq, cx)')).json(); check(o.ok === false && o.error === 'bookmark_only', 'an ad of another site is not opened by the server', o); }
   DB.raw.exec("DELETE FROM ads WHERE id LIKE 'ss:reuse1%' OR id LIKE 'ss:paste%' OR id LIKE 'ee:%' OR cat = 'skoda/karoq'"); DB.raw.exec("DELETE FROM trk WHERE cat IN ('skoda/karoq', 'audi/a6')");
 }
 
@@ -443,17 +434,6 @@ ${row('labisoit', L[8], '371 898 km', ' <span>&middot;</span> servisa grāmata')
   const pk = JSON.parse(W(`JSON.stringify([a24Pick(a24Options(__f.audi, 'b'), 'Audi', true), a24Pick(a24Options(__f.audi, 'bw[]'), 'A6'), a24Pick(a24Options(__f.audi, 'b'), 'Mercedes', true), a24Pick(a24Options(__f.audi, 'b'), 'Škoda', true),
     a24Pick(a24Options(__f.bmw, 'bw[]'), '5 Series'), a24Pick(a24Options(__f.bmw, 'bw[]'), 'X5'), a24Pick(a24Options(__f.mb, 'bw[]'), 'E-Class'), a24Pick(a24Options(__f.mb, 'bw[]'), 'E 300'), a24Pick(a24Options(__f.audi, 'bw[]'), 'Q7')])`));
   check(JSON.stringify(pk) === JSON.stringify(['2', '1511', '12', '40', '883', '21', '152', '1273', null]), 'auto24 make and model numbers: A6 = the whole A6 line, Mercedes = Mercedes-Benz, Škoda = Skoda, 5 Series = "5 seeria", E-Class = "E-klass", unknown model = none', pk);
-  /* the whole search through the worker: make number -> model number -> results of cars standing in Estonia */
-  const B = 'https://www.auto24.ee/kasutatud/nimekiri.php?a=101102';
-  pages[B] = { status: 200, body: ctx.__f.audi.replace(' selected="selected"', '') };
-  pages[B + '&b=2'] = { status: 200, body: ctx.__f.audi };
-  pages[B + '&b=2&bw=1511&f1=2011&f2=2013&ab%5B%5D=-1'] = { status: 200, body: '<div id="usedVehiclesSearchResult-flex">' + list + '</div>' };
-  pages[B + '&b=2&bw=1511&f1=2011&f2=2013&ab%5B%5D=-1&ak=50'] = { status: 200, body: '<div></div>' };
-  const res = JSON.parse(await W(`hComps(env, new URLSearchParams('source=auto24&cc=EE&make=Audi&model=A6&year=2012'), null).then(function (r) { return r.text(); })`));
-  check(res.ok && res.region === 'EE' && res.items.length === 3 && res.modelId === '1511' && /ab%5B%5D=-1/.test(res.searchUrl), 'auto24 source: Audi A6 2011–2013 standing in Estonia, 3 ads, the search link is given', { ok: res.ok, n: (res.items || []).length, err: res.error, url: res.searchUrl });
-  const resLv = JSON.parse(await W(`hComps(env, new URLSearchParams('source=auto24&cc=LV&make=Audi&model=A6&year=2012'), null).then(function (r) { return r.text(); })`));
-  check(/www\.auto24\.lv/.test(resLv.searchUrl || '') && /ab%5B%5D=-2/.test(resLv.searchUrl || ''), 'auto24 source for Latvia asks for cars standing in Latvia and links to auto24.lv', resLv.searchUrl);
-
   const agCard = (id, price, yr, fuel, km, gear, eng, title = 'Audi A6') => `<article id="cars-container" class="list-item-new is-highlighted" data-price="${price}.00" data-updated="1791451837"> <div class="article-item"> <a class="item-link " role="link" tabindex="0" href="/skelbimas/audi-a6-${yr}-m-universalas-${id}.html" title="${title}"> <div class="right"> <div class="image"> <img width="268" height="200" src="https://img.autogidas.lt/4_16_${id}/image.jpg" class="js-image" alt="${title}" /> </div> </div> <div class="description"> <div class="display-flex space-between card-title-wrapper"> <div class="title-wrapper"> <h2 class="item-title"> ${title} </h2> </div> <div class="item-price-content"> <div class="item-price"> ${price} € </div> </div> </div> <div class="parameters"> <span class="parameter-value"> ${yr} m. </span> <span class="parameter-value"> ${fuel} </span> <span class="parameter-value"> ${km} km </span> <span class="parameter-value"> ${gear} </span> <span class="parameter-value"> ${eng} </span> <span class="parameter-value"> Vilnius </span> </div> </div> </a> </div> </article>`;
   ctx.__ag = agCard('0140033298', 7900, 2012, 'Dyzelinas', '245 995', 'Automatinė', '2.0 L / 130 kW') + agCard('0140033111', 11000, 2013, 'Benzinas', '180 000', 'Mechaninė', '3.0 L / 220 kW') + agCard('0140033222', 50, 2012, 'Dyzelinas', '1 000', 'Automatinė', '2.0 L / 130 kW');
   const ag = JSON.parse(W(`JSON.stringify(parseAgList(__ag))`));

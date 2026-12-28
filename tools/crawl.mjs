@@ -21,7 +21,7 @@ async function get(path, params) {
 }
 let total = 0, okN = 0;
 for (const [make, model] of MODELS) {
-  for (const source of ['ss', 'autoportaal']) {
+  for (const source of ['ss']) {
     const j = await get('/api/comps', { source, make, model });
     const n = (j.items || []).length; total += n; if (j.ok) okN++;
     console.log(source.padEnd(12), make, model, j.ok ? n : 'error ' + (j.error || ''));

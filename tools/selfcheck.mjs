@@ -81,71 +81,44 @@ for (const [vtype, sub, mk, model] of [['moto', 'motorcycles', 'Honda', ''], ['m
     if (!s.ok || s.views == null) { await new Promise(r => setTimeout(r, 4000)); s = await get('/api/seller', { url: it.url }); } if (!s.ok || s.views == null) bad('ss seller', s.error || 'no views'); else good(`ss seller: views ${s.views}, ${s.phoneLinked ? 'cars ' + s.carAds : 'no phone link (other ads hidden by seller)'}`); }
 }
 
-// 3. comparables on every market
+// 3. comparables on ss.lv
 const MODELS = [['Volkswagen', 'Golf', 2018, 'petrol'], ['Toyota', 'RAV4', 2019, ''], ['Volkswagen', 'Arteon', 2020, 'diesel']];
-const SRC = [['ss', {}], ['autoplius', {}], ['autoportaal', {}], ['auto24', { cc: 'EE' }], ['auto24', { cc: 'LV' }], ['as24', { cy: 'D' }], ['as24', { cy: 'B' }], ['as24', { cy: 'NL' }], ['as24', { cy: 'F' }]];
+const SRC = [['ss', {}]];
 for (const [make, model, year, fuel] of MODELS) for (const [source, extra] of SRC) {
-  if (source === 'autoplius' && model !== 'Golf') continue; // autoplius limits bursts of requests
   const name = `${source}${extra.cy ? ' ' + extra.cy : ''}${extra.cc ? ' ' + extra.cc : ''} ${make} ${model}`;
   const j = await get('/api/comps', Object.assign({ source, make, model, year, fuel }, extra));
   const its = j.items || [];
-  /* these sites show a bot check to some Cloudflare data centres (GitHub runs in the USA) but not to the one serving Latvia */
-  if (j.error === 'blocked' && (source === 'autoplius' || source === 'auto24')) { warns.push(`- ${name}: the site shows a bot check to servers (not a parsing error)`); continue; }
-  /* auto24 Latvia has few cars of a given model: fewer than 3 is not an error there */
-  if (source === 'auto24' && extra.cc === 'LV' && j.ok === false && j.error === 'parse_failed') { warns.push(`- ${name}: no ads of this model standing in Latvia today`); continue; }
   if (!j.ok || its.length < 3) { bad(`comps ${name}`, (j.error || '') + ' items ' + its.length); continue; }
   const full = its.filter(i => i.price > 0 && i.year && i.url).length / its.length;
   const km = its.filter(i => i.km != null).length / its.length;
-  const offY = its.filter(i => i.year && Math.abs(i.year - year) > 1).length / its.length;
   if (full < 0.9) bad(`comps ${name}`, `only ${Math.round(full * 100)}% items have price+year+link`);
   else if (km < 0.6) bad(`comps ${name}`, `only ${Math.round(km * 100)}% items have mileage`);
-  else if (source !== 'ss' && offY > 0.2) bad(`comps ${name}`, `${Math.round(offY * 100)}% items outside the year filter`);
   else good(`comps ${name}: ${its.length}`);
 }
 
-// 4. listing pages of other sites (first comparable of each)
-for (const [source, extra] of [['autoplius', {}], ['autoportaal', {}], ['auto24', { cc: 'EE' }], ['as24', { cy: 'D' }]]) {
-  const j = await get('/api/comps', Object.assign({ source, make: 'Volkswagen', model: 'Golf', year: 2018 }, extra));
-  const it = (j.items || [])[0]; if (!it) continue;
-  const l = await get('/api/listing', { url: it.url });
-  const L = l.listing || {};
-  const miss = (source === 'as24' || source === 'autoportaal' || source === 'auto24' ? ['make', 'model', 'year', 'asking_price', 'mileage_km', 'fuel', 'gearbox', 'engine_l'] : ['make', 'year', 'asking_price']).filter(k => L[k] == null);
-  if (source === 'as24' && L.model && L.make && L.model === L.make) miss.push('model=make');
-  if (source === 'autoportaal' && (l.error === 'blocked' || l.fromMemory)) { warns.push(`- listing autoportaal: the site shows a bot check to servers on single ads (not a parsing error); facts from CarScout memory: ${l.fromMemory ? 'yes, seen ' + l.fromMemory : 'no'}`); continue; }
-  if (miss.length) bad(`listing ${source} ${it.url}`, 'not read: ' + miss.join(', ') + (l.error ? ' (' + l.error + ')' : ''));
-  else good(`listing ${source}: ok`);
+// 4. typical prices in Europe (EuroCarIndex, open data) and how prices moved (Eurostat)
+for (const [make, model, year, fuel, km] of [['Volkswagen', 'Golf', 2018, 'diesel', 150000], ['Audi', 'A6', 2018, 'diesel', 150000], ['Toyota', 'RAV4', 2019, 'hybrid', 90000]]) {
+  const j = await get('/api/europe', { make, model, year, fuel, km }), rows = j.rows || [], eu = rows.find(r => r.cc === 'EU');
+  if (!j.ok || rows.length < 4 || !eu) { bad(`Europe ${make} ${model}`, (j.error || '') + ' countries ' + rows.map(r => r.cc).join(',')); continue; }
+  const odd = rows.filter(r => !(r.median > 500) || !(r.n >= 1) || (r.p25 && r.p25 > r.median) || (r.p75 && r.p75 < r.median) || r.median > eu.median * 2.5 || r.median < eu.median / 2.5);
+  if (odd.length) bad(`Europe ${make} ${model}`, 'strange figures: ' + JSON.stringify(odd).slice(0, 300));
+  else if (!j.date || Date.now() - Date.parse(j.date) > 10 * 86400000) bad(`Europe ${make} ${model}`, 'the data are old: ' + j.date);
+  else if (!/CC BY 4\.0/.test(j.licence || '') || !/^https:\/\/eurocarindex\.com\//.test(j.url || '')) bad(`Europe ${make} ${model}`, 'no licence or link to the source');
+  else good(`Europe ${make} ${model}: ${rows.length - 1} countries, middle price ${eu.median} EUR of ${eu.n} cars, ${j.date}`);
+}
+{
+  const j = await get('/api/priceindex', {}), lv = (j.series || {}).LV || [], last = lv.reduce((a, x, i) => x != null ? i : a, -1), m = (j.months || [])[last];
+  if (!j.ok || last < 60) bad('price index', j.error || 'months for Latvia: ' + (last + 1));
+  else if (Date.now() - Date.parse(m + '-15') > 120 * 86400000) bad('price index', 'the last month for Latvia is ' + m);
+  else good(`price index (Eurostat): Latvia ${lv[last]} in ${m}`);
 }
 
-// 4b. the page tells people that AutoScout24 links of any country work: the same ad through several of its sites
+// 5. only what is allowed: the server opens ss.lv and nothing else
 {
-  const j = await get('/api/comps', { source: 'as24', cy: 'D', make: 'Volkswagen', model: 'Golf', year: 2018 });
-  const id = (((j.items || [])[1] || {}).url || '').match(/[0-9a-f]{8}-[0-9a-f-]{27}/);
-  if (id) for (const base of ['com/offers', 'de/angebote', 'fr/offres', 'it/annunci', 'nl/aanbod', 'at/angebote']) {
-    const l = await get('/api/listing', { url: 'https://www.autoscout24.' + base + '/' + id[0] }), L = l.listing || {};
-    const miss = ['make', 'model', 'year', 'asking_price', 'mileage_km', 'fuel'].filter(k => L[k] == null);
-    if (miss.length) bad(`link autoscout24.${base}`, 'not read: ' + miss.join(', ') + (l.error ? ' (' + l.error + ')' : '')); else good(`link autoscout24.${base}: ok`);
-  }
-}
-
-// 5. salvage auction history by VIN (a known Copart lot)
-{ const j = await get('/api/vinhist', { vin: 'WBA8E1C58JA756430' }); const l = (j.lots || [])[0] || {};
-  if (!j.ok || !j.found || !l.damage || !l.photos || !l.photos.length) bad('vin history', (j.error || 'not found / no damage or photos')); else good('vin history: ' + l.source + ' ' + l.damage + ', photos ' + l.photos.length); }
-
-// 6. a buyer in Latvia looking at a car in Germany: the German ad is read, and both Germany and Latvia have comparables for it
-{
-  const j = await get('/api/comps', { source: 'as24', cy: 'D', make: 'Audi', model: 'A6', year: 2018 });
-  const it = (j.items || []).find(i => i.url);
-  if (!it) bad('foreign ad flow', 'no German Audi A6 ads found');
-  else {
-    const l = (await get('/api/listing', { url: it.url })).listing || {};
-    const y = l.year || 2018;
-    const de = await get('/api/comps', { source: 'as24', cy: 'D', make: l.make || 'Audi', model: l.model || 'A6', year: y });
-    const lv = await get('/api/comps', { source: 'ss', make: l.make || 'Audi', model: l.model || 'A6', year: y });
-    if (!l.asking_price || !l.year) bad('foreign ad flow', 'German ad not read: ' + it.url);
-    else if (!de.ok || (de.items || []).length < 5) bad('foreign ad flow', 'too few German comparables for its own market: ' + (de.items || []).length);
-    else if (!lv.ok || (lv.items || []).length < 5) bad('foreign ad flow', 'too few Latvian comparables to show next to it: ' + (lv.items || []).length);
-    else good(`foreign ad flow: German ad read, ${de.items.length} German and ${lv.items.length} Latvian comparables`);
-  }
+  const r = [];
+  for (const u of ['https://www.autoscout24.de/angebote/x-7b8288ad-32aa-4243-ac68-26c1d325cebe', 'https://autoportaal.ee/et/kasutatud-autod/1', 'https://en.autoplius.lt/ads/x-1.html']) r.push((await get('/api/listing', { url: u })).error);
+  for (const s of ['as24', 'autoportaal']) r.push((await get('/api/comps', { source: s, make: 'Volkswagen', model: 'Golf', year: 2018 })).error);
+  if (r.join() !== 'bookmark_only,bookmark_only,bookmark_only,bad_source,bad_source') bad('other sites', 'the server should refuse them: ' + r.join()); else good('other car sites are not opened by the server');
 }
 
 // 7. names from the make/model picker are found on the sites (a different sample every day)
@@ -161,11 +134,11 @@ for (const [source, extra] of [['autoplius', {}], ['autoportaal', {}], ['auto24'
     let found = 0; const miss = [];
     for (const [mk, md] of sample) {
       const r = [];
-      for (const [source, extra] of [['ss', {}], ['autoportaal', {}], ['as24', { cy: 'D' }]]) { const j = await get('/api/comps', Object.assign({ source, make: mk, model: md, year: '' }, extra)); r.push(j.ok && (j.items || []).length ? source : null); }
+      for (const [source, extra] of [['ss', {}]]) { const j = await get('/api/comps', Object.assign({ source, make: mk, model: md, year: '' }, extra)); r.push(j.ok && (j.items || []).length ? source : null); }
       if (r.some(Boolean)) found++; else miss.push(`${mk} ${md}`);
     }
-    /* a rare model (Toyota Picnic, Tesla Cybertruck) may simply not be on sale today: one to three misses are a note, more mean a broken search */
-    if (miss.length > 3) bad('picker names', 'not found on ss.lv, autoportaal.ee or AutoScout24: ' + miss.join(', '));
+    /* a rare model (Toyota Picnic, Tesla Cybertruck) may simply not be on sale today: up to five misses of ten are a note, more mean a broken search */
+    if (miss.length > 5) bad('picker names', 'not found on ss.lv: ' + miss.join(', '));
     else if (miss.length) warns.push('- picker names: no ads today for ' + miss.join(', '));
     else good(`picker names: ${found} of ${sample.length} sampled models found`);
   }

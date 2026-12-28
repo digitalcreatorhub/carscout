@@ -1,9 +1,15 @@
 # CarScout: rules for anyone changing the app
 
-- The users are in Latvia (Riga) and buy a car there. A link from another country means a person in Latvia
-  looking at a car abroad: compare it first with its own country's market, show the Latvian price next to it,
-  and keep everything else consistent with that (message to the seller in the seller's language, the import
-  calculator with this car on the import side, history checks that work for a car not yet registered in Latvia).
+- The users are in Latvia (Riga) and buy a car there. Owner's decision, 28 Dec 2026: people paste only ss.lv / ss.com links, and everything the
+  app reads must be official, free and without prohibitions. The server opens only ss.com / ss.lv (SERVER_OK in worker/worker.js); a link of any
+  other site is answered `bookmark_only` and nothing is fetched. A car abroad can still come in as a screenshot or text: then keep the older rule
+  (compare it with its own country first, the Latvian price next to it).
+- Prices in Europe come from open data only: EuroCarIndex (/api/europe, licence CC BY 4.0: the source, the date, the licence and the link must stay
+  visible next to the figures; one question per car check, cached for a day, never crawled) and the Eurostat index CP07112 (/api/priceindex). They
+  are medians of dealer asking prices, not lists of ads: never call them "similar ads". An ss.lv car
+  is judged by Latvia; only with fewer than 5 similar Latvian ads by Europe, and then the app says so, marks it approximate and never says "suspicious".
+- Before adding any source, read its terms of use and robots.txt. If they forbid automated reading, do not add it. Known to forbid it: AutoScout24,
+  autoportaal.ee, autogidas.lt, otomoto.pl, kleinanzeigen.de, vincheck.it.com. The CarScout bookmark (POST /api/import) is no longer offered.
 - "Suspiciously cheap" and the scam price signal only with 8+ similar ads in the car's own country.
 - Every verdict says what it was compared with (market, number of ads, typical price and range).
 - Only free services. No CAPTCHA or anti-bot bypassing.
@@ -25,10 +31,3 @@
 - The worker limits requests per address (RL_LIMIT in worker.js, best effort, per server instance) and cleans old rows
   out of the database once a day from the cron (ss.com and VIN ads are kept a year, other ads 120 days). Change those
   numbers only together with ratecheck / dbcheck: the free D1 plan allows 100 000 rows written a day.
-- Sites that refuse servers (autoplius, autogidas, auto24, autouncle.de, kleinanzeigen.de, pkw.de) are added only through the CarScout bookmark: the user opens the page in
-  their own browser and presses it; POST /api/import reads that HTML with the same readers and stores nothing (no D1 write, no fetch
-  from the site); the ads are kept only in the user's browser (localStorage, 3 days). Covered by parsercheck (import) and logiccheck
-  (import-* scenarios and the bookmark end-to-end block).
-- Only what is legal to get for free: the server never opens a site whose terms forbid automated access (NO_SERVER_FETCH in
-  worker/worker.js; kleinanzeigen.de, terms section 5 no. 1). Such a site works only through the CarScout bookmark. Before adding a
-  site, read its terms of use and robots.txt; if they forbid automated reading, add it to NO_SERVER_FETCH (or do not add it).

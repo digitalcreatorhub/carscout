@@ -79,13 +79,10 @@ function fitPrice(items) {
   return (i) => { const a = byY[i.year]; return a && a.length >= 3 ? median(a) : all; };
 }
 async function deals(p) {
-  const mk = p.mk || {}, yf = p.yf || (p.yt ? p.yt - 3 : null), yt = p.yt || (p.yf ? p.yf + 3 : null), ymid = yf && yt ? Math.round((yf + yt) / 2) : (yf || yt || '');
+  const yf = p.yf || (p.yt ? p.yt - 3 : null), yt = p.yt || (p.yf ? p.yf + 3 : null), ymid = yf && yt ? Math.round((yf + yt) / 2) : (yf || yt || '');
   const base = { make: p.make, model: p.model, year: ymid, yfrom: yf || '', yto: yt || '', fuel: p.fuel || '' };
   const jobs = [];
-  if (mk.LV) jobs.push(['ss.lv', get('/api/comps', Object.assign({ source: 'ss' }, base))]);
-  if (mk.LT) jobs.push(['autoplius.lt', get('/api/comps', Object.assign({ source: 'autoplius' }, base))]);
-  if (mk.EE) jobs.push(['autoportaal.ee', get('/api/comps', Object.assign({ source: 'autoportaal' }, base))]);
-  for (const [r, cy] of [['DE', 'D'], ['BE', 'B'], ['NL', 'NL'], ['FR', 'F']]) if (mk[r]) jobs.push(['AutoScout24 ' + r, get('/api/comps', Object.assign({ source: 'as24', cy }, base))]);
+  jobs.push(['ss.lv', get('/api/comps', Object.assign({ source: 'ss' }, base))]);   // only ss.lv is searched
   const rows = [];
   for (const [label, pr] of jobs) {
     const j = await pr; if (!j.ok) continue;

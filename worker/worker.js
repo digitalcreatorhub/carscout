@@ -6,17 +6,17 @@
  * Endpoints (all GET, JSON):
  *   /                       status and version
  *   /api/listing?url=       facts from one listing page
- *   /api/comps?source=ss|as24de&make=&model=&year=&ssPath=
- *                           real similar listings from ss.com (Latvia) or AutoScout24 (Germany)
+ *   /api/comps?source=ss&make=&model=&year=&ssPath=
+ *                           real similar listings from ss.com (Latvia)
  *   /api/europe?make=&model=&year=&fuel=&km=&kw=   typical prices in 8 European countries (EuroCarIndex, open data)
  *   /api/priceindex         how prices of used cars moved (Eurostat index)
- *   /api/search?url=        any pasted search results page (autoplius, auto24, otomoto, ...)
+ *   /api/search?url=        a pasted ss.com search results page
  *   /api/debug?url=         what the worker actually received (use it when a site stops working)
  *
  * Settings (Workers > your worker > Settings > Variables):
  *   ALLOW_ORIGIN  optional, e.g. https://yourname.github.io  (default: any origin)
  */
-const VERSION = '1.9.0';
+const VERSION = '2.0.0';
 
 const HOSTS = [
   /(^|\.)ss\.(com|lv)$/, /(^|\.)autoplius\.lt$/, /(^|\.)autogidas\.lt$/, /(^|\.)auto24\.(ee|lv|lt|fi|ru)$/,
@@ -847,10 +847,11 @@ function parseGenericListing(html, url) {
 
 /* ---------------- photos ---------------- */
 const IMG_HOSTS = [
-  /(^|\.)copart\.com$/, /(^|\.)iaai\.com$/, /(^|\.)vincheck\.it\.com$/,
   /(^|\.)ss\.(com|lv)$/, /(^|\.)autoscout24\.(net|com|de)$/, /(^|\.)autoplius\.lt$/, /(^|\.)dgn\.lt$/, /(^|\.)auto24\.(ee|lv|lt)$/,
   /(^|\.)olxcdn\.com$/, /(^|\.)classistatic\.de$/, /(^|\.)autoportaal\.ee$/, /(^|\.)autovit\.ro$/, /(^|\.)img-bcg\.eu$/, /(^|\.)autogidas\.lt$/, /(^|\.)autouncle\.com$/, /(^|\.)pkw\.net$/, /(^|\.)kleinanzeigen\.de$/
 ];
+/* which photos the server itself fetches: only ss.lv's (the longer list above only tells the readers what a photo address looks like) */
+function imgOpen(u) { return imgAllowed(u) && !bookmarkOnly(u); }
 function imgAllowed(u) {
   try { const x = new URL(u); return x.protocol === 'https:' && IMG_HOSTS.some(function (re) { return re.test(x.hostname); }); } catch (e) { return false; }
 }
@@ -875,7 +876,7 @@ function collectImages(html, base) {
 }
 async function hImg(env, q) {
   const url = q.get('url');
-  if (!url || !imgAllowed(url)) return json(env, { ok: false, error: 'bad_url' }, 400);
+  if (!url || !imgOpen(url)) return json(env, { ok: false, error: 'bad_url' }, 400);
   const r = await fetch(url, { headers: { 'user-agent': UA, 'referer': new URL(url).origin + '/', 'accept': 'image/avif,image/webp,image/*,*/*;q=0.8' }, cf: { cacheTtl: 86400, cacheEverything: true } });
   const ct = r.headers.get('content-type') || '';
   const len = parseInt(r.headers.get('content-length') || '0', 10);
@@ -909,7 +910,7 @@ function pgSniff(b) {   // the type from the first bytes: the site's header is n
 }
 function pgB64(b) { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return btoa(s); }
 async function pgImage(url) {
-  if (!imgAllowed(url)) return null;
+  if (!imgOpen(url)) return null;
   const r = await fetch(url, { headers: { 'user-agent': UA, 'referer': new URL(url).origin + '/', 'accept': 'image/jpeg,image/png,image/webp,image/*;q=0.8' }, cf: { cacheTtl: 86400, cacheEverything: true } });
   if (!r.ok) return null;
   const len = parseInt(r.headers.get('content-length') || '0', 10); if (len > PG_MAX_BYTES) return null;
@@ -962,7 +963,7 @@ async function hPhotoGen(env, q, ctx) {
   const gens = pgGens(q.get('gens')), clean = function (x) { return String(x || '').replace(/[^\w .\-+]/g, '').slice(0, 30); };
   const make = clean(q.get('make')), model = clean(q.get('model')), year = parseInt(q.get('year'), 10);
   const imgs = ['img', 'img2', 'img3', 'img4'].map(function (k) { return q.get(k); }).filter(Boolean);
-  if (!gens || !make || !model || !(year >= 1990 && year <= 2035) || imgs.length < 2 || imgs.some(function (u, i) { return !imgAllowed(u) || imgs.indexOf(u) !== i; })) return json(env, { ok: false, error: 'bad_request' }, 400);
+  if (!gens || !make || !model || !(year >= 1990 && year <= 2035) || imgs.length < 2 || imgs.some(function (u, i) { return !imgOpen(u) || imgs.indexOf(u) !== i; })) return json(env, { ok: false, error: 'bad_request' }, 400);
   if (!env || !env.AI || typeof env.AI.run !== 'function') return json(env, { ok: false, error: 'no_ai' });
   const key = 'https://carscout-cache.invalid/photogen?' + [make, model, year, gens.map(function (g) { return g.name + g.year; }).join(',')].concat(imgs).map(encodeURIComponent).join('&');
   const store = typeof caches !== 'undefined' && caches.default ? caches.default : null;
@@ -1002,7 +1003,7 @@ function readAdHtml(text, pageUrl, host, url) {
 }
 
 /* ---------------- a page the user opened in their own browser ----------------
-   Sites like autoplius.lt, autogidas.lt, auto24, autouncle.de, kleinanzeigen.de and pkw.de refuse requests from servers (kleinanzeigen.de also forbids them in its terms: see NO_SERVER_FETCH). The user can open such a page in their own browser
+   Since 28 Dec 2026 the app no longer offers this (see SERVER_OK); the reader stays for people who still have the bookmark. The user can open such a page in their own browser
    (answering any "are you human" question themselves) and press the CarScout bookmark: the page they see is sent here only to be read
    with the same readers as above. Nothing is fetched from the site, nothing is stored: the result goes back to the user's browser. */
 const IMPORT_MAX = 6000000;
@@ -1033,30 +1034,18 @@ async function hImport(env, request) {
   return json(env, { ok: true, kind: 'ad', source: host, region: region, parser: rd.parser, url: url, listing: L, image: rd.res.image || null, images: rd.res.images || collectImages(html, url), title: rd.res.title || null, hints: rd.res.hints || {} });
 }
 
-/* Sites whose terms forbid automated access: the server never opens their pages itself, whoever pastes the link. The user opens the page in their own browser and presses the
-   CarScout bookmark (POST /api/import reads the HTML they send). kleinanzeigen.de: Nutzungsbedingungen section 5 no. 1 (read 30 Oct 2026).
-   Read 28 Dec 2026: autogidas.lt, Naudojimo taisykles 2.2 (robots and programs may not collect the content); otomoto.pl, Regulamin 3.15 (any use of the content
-   needs the consent of Grupa OLX, passing the data on in another service is forbidden). */
-const NO_SERVER_FETCH = [/(^|\.)kleinanzeigen\.de$/, /(^|\.)autogidas\.lt$/, /(^|\.)otomoto\.pl$/];
-function bookmarkOnly(u) { try { const h = new URL(u).hostname; return NO_SERVER_FETCH.some(function (re) { return re.test(h); }); } catch (e) { return false; } }
+/* The only ad site the server opens is ss.com / ss.lv (decision of the owner, 28 Dec 2026: the app is for everyone, so nothing that a site forbids).
+   Terms read on that day: AutoScout24 (GTC) and autogidas.lt (rules 2.2) forbid automated requests, autoportaal.ee (terms 8.8, 8.9 and robots.txt) forbids collecting ads and using
+   them for price statistics without written consent, otomoto.pl (3.15) any use without consent, kleinanzeigen.de (section 5 no. 1) crawlers; autoplius, auto24, mobile.de
+   and autouncle.de refuse servers. ss.com's rules have no such ban and its robots.txt closes only service pages. Prices abroad come from open data: see hEurope.
+   To add a site: a written permission or an official interface first, then a line here. */
+const SERVER_OK = [/(^|\.)ss\.(com|lv)$/];
+function bookmarkOnly(u) { try { const h = new URL(u).hostname; return !SERVER_OK.some(function (re) { return re.test(h); }); } catch (e) { return false; } }
 function bookmarkOnlyReply(env, u) {
-  return json(env, { ok: false, error: 'bookmark_only', source: new URL(u).hostname, message: new URL(u).hostname + ' does not allow automated reading, so the server does not open it. Use a screenshot or the text of the ad (on a computer: the CarScout bookmark).' });
+  return json(env, { ok: false, error: 'bookmark_only', source: new URL(u).hostname, message: 'The server opens only ss.lv ads, not ' + new URL(u).hostname + '. Use a screenshot or the text of the ad.' });
 }
 
 /* ---------------- handlers ---------------- */
-/* autoportaal.ee closed single ad pages to servers in Dec 2026 (bot check), its lists still open. The page is not forced: when CarScout has already seen
-   this ad in a list during the last 30 days, the few facts from that list are returned ("fromMemory" = the day it was seen). */
-async function apFromMemory(env, url) {
-  const id = adKey(url); if (!id || !(await memInit(env))) return null;
-  const a = await env.DB.prepare('SELECT title, yr, lp, lkm, lt, gone FROM ads WHERE id = ?1').bind(id).first();
-  if (!a || a.gone || !(a.lp > 0) || Date.now() - a.lt > 30 * 86400000) return null;
-  const pt = String(a.title || '').split(' · '), w = pt[0].trim().split(/\s+/), two = /^(land rover|alfa romeo|aston martin)/i.test(pt[0]) ? 2 : 1;
-  const nm = cleanMakeModel(w.slice(0, two).join(' '), w.slice(two).join(' ')); if (!nm.make || !nm.model) return null;
-  const en = (pt[1] || '').match(/^(\d\.\d)/), kw = (pt[1] || '').match(/(\d{2,3})\s*kW/);
-  const L = { make: nm.make, model: nm.model, model_raw: w.slice(two).join(' '), year: a.yr, mileage_km: a.lkm, asking_price: a.lp, fuel: null, gearbox: null, engine_l: en ? +en[1] : null, power_kw: kw ? +kw[1] : null, vin: null, description: '', posted: null, updated: null, country: 'EE' };
-  L.src = { make: 'table', model: 'table', year: a.yr ? 'table' : null, mileage_km: a.lkm != null ? 'table' : null, asking_price: 'table' };
-  return { ok: true, error: null, message: null, source: 'autoportaal.ee', parser: 'autoportaal', fromMemory: new Date(a.lt).toISOString().slice(0, 10), listing: L, image: null, images: [], title: a.title, hints: {} };
-}
 async function hListing(env, q, ctx) {
   const url = q.get('url');
   if (!url || !allowed(url)) return json(env, { ok: false, error: 'bad_url', message: 'Link missing or site not supported.' }, 400);
@@ -1065,7 +1054,6 @@ async function hListing(env, q, ctx) {
   /* an ss.com ad is kept only 2 minutes: dealers edit the price and lift the ad often, and a 10-minute copy showed the old price (daily check, 20 Oct) */
   const p = await getPage(url, /(^|\.)ss\.(com|lv)$/.test(host) ? 120 : 600);
   const b = blockedBy(p);
-  if (b) { const mem = /(^|\.)autoportaal\.ee$/.test(host) ? await apFromMemory(env, url).catch(function () { return null; }) : null; if (mem) return json(env, mem); }
   if (b) return json(env, { ok: false, error: 'blocked', message: 'The site refused the server request (' + b + ').', diag: { status: p.status, bytes: p.text.length } });
   if (p.status === 404) { later(ctx, memGone(env, url)); return json(env, { ok: false, error: 'not_found', message: 'Listing page not found (removed or wrong link).' }); }
   const rd = readAdHtml(p.text, p.url, host, url), res = rd.res, parser = rd.parser;
@@ -1217,122 +1205,7 @@ async function hComps(env, q, ctx) {
     later(ctx, memSave(env, memRowsFromItems(items, make, model, 'ss')));
     return json(env, { ok: items.length > 0, source: 'ss', region: 'LV', label: 'ss.com', searchUrl: base, items: items, yearsOnly: !!yearsOnly, yearsWhy: yearsOnly ? undefined : (yInfo.why || undefined), pages: pages.filter(function (p) { return p.status === 200; }).length, error: items.length ? null : 'parse_failed', message: items.length ? null : 'Page loaded but no ads were recognised.' });
   }
-  if (source === 'as24de' || source === 'as24') {
-    const CY = { D: 'DE', B: 'BE', NL: 'NL', F: 'FR', A: 'AT', I: 'IT', L: 'LU' };
-    const cy = source === 'as24de' ? 'D' : String(q.get('cy') || 'D').toUpperCase();
-    if (!CY[cy]) return json(env, { ok: false, error: 'bad_source', message: 'Unknown country.' }, 400);
-    const srcName = 'as24' + CY[cy].toLowerCase();
-    let mk = slugify(make); if (mk === 'mercedes') mk = 'mercedes-benz'; if (mk === 'vw') mk = 'volkswagen';
-    let md = as24Model(mk, slugify(model));
-    if (mk === 'gwm' && /^ora/.test(md)) { mk = 'ora'; md = ''; }
-    if (!mk || (!md && mk !== 'ora')) return json(env, { ok: false, error: 'need_model', message: 'Make and model are required.' });
-    const fuelCode = { diesel: 'D', petrol: 'B', electric: 'E', lpg: 'L' }[q.get('fuel')] || '';
-    const f = (fuelCode ? '&fuel=' + fuelCode : '') + (yf ? '&fregfrom=' + yf : '') + (yt ? '&fregto=' + yt : '');
-    const trim = String(q.get('trim') || '').replace(/[^A-Za-z0-9 \-+&]/g, '').trim().slice(0, 30);
-    const mkUrlV = function (p, tv) { return 'https://www.autoscout24.com/lst/' + mk + (md ? '/' + md : '') + '?atype=C&cy=' + cy + '&damaged_listing=exclude&desc=0' + f + (tv ? '&version=' + encodeURIComponent(tv) : '') + '&sort=standard&ustate=N%2CU&page=' + p; };
-    const fetchSet = function (tv) { return Promise.all([1, 2, 3].map(function (n) { return getPage(mkUrlV(n, tv), 900).catch(function (e) { return { status: 0, text: '', url: mkUrlV(n, tv) }; }); })); };
-    let usedTrim = '';
-    let pages = await fetchSet(trim);
-    if (trim && pages[0].status === 200 && !blockedBy(pages[0]) && parseAs24List(pages[0].text, 'https://www.autoscout24.com/lst/').length >= 3) usedTrim = trim;
-    else if (trim) pages = await fetchSet('');
-    const mkUrl = function (p) { return mkUrlV(p, usedTrim); };
-    const b = blockedBy(pages[0]);
-    const search = mkUrl(1);
-    if (b) return json(env, { ok: false, source: srcName, error: 'blocked', message: 'AutoScout24 refused the server request (' + b + ').', searchUrl: search });
-    if (pages[0].status === 404) return json(env, { ok: false, source: srcName, error: 'not_found', message: 'Make/model not found on AutoScout24.', searchUrl: search });
-    let items = [];
-    pages.forEach(function (p) { if (p.status === 200) items = items.concat(parseAs24List(p.text, 'https://www.autoscout24.com/lst/')); });
-    items = dedupe(items);
-    if (/\/lst\//.test(pages[0].url || '') === false || (pages[0].url || '').toLowerCase().indexOf('/lst/' + mk) === -1) return json(env, { ok: false, source: srcName, error: 'not_found', message: 'AutoScout24 redirected away from this make/model.', searchUrl: search });
-    try { if (md && new URL(pages[0].url || search).pathname.replace(/\/+$/, '').toLowerCase() === '/lst/' + mk) return json(env, { ok: false, source: srcName, error: 'not_found', message: 'AutoScout24 does not know this model name.', searchUrl: search }); } catch (e) { }
-    if (year && items.length >= 10) {
-      const inY = items.filter(function (i) { return i.year == null || (i.year >= (yf || year - 1) && i.year <= (yt || year + 1)); }).length;
-      if (inY / items.length < 0.5) return json(env, { ok: false, source: srcName, error: 'filters_ignored', message: 'AutoScout24 did not apply the model/year filters.', searchUrl: search });
-    }
-    /* an unknown model name can quietly give the whole make: then most titles do not mention the model */
-    if (md && items.length >= 10) {
-      const ww = function (x) { return String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ''); };
-      const fam = ww(model), mkw = ww(make), tok = fam.replace(/(series|class|klasse)$/, '');
-      const hit = items.filter(function (i) { const t = ww(i.title).replace(mkw, ''); return (tok && t.indexOf(tok) > -1) || modelFamilyOk(mkw, fam, t); }).length;
-      if (tok && hit / items.length < 0.3) return json(env, { ok: false, source: srcName, error: 'not_found', message: 'AutoScout24 does not know this model name.', searchUrl: search });
-    }
-    if (usedTrim) items.forEach(function (i) { i.trimMatch = usedTrim; });
-    later(ctx, memSave(env, memRowsFromItems(items, make, model, 'as24')));
-    return json(env, { ok: items.length > 0, source: srcName, region: CY[cy], label: 'AutoScout24 (' + CY[cy] + ')', searchUrl: search, trimFilter: usedTrim || null, items: items, error: items.length ? null : 'parse_failed', message: items.length ? null : 'Page loaded but no ads were recognised.' });
-  }
-  if (source === 'autoplius') {
-    let mk = slugify(make); if (mk === 'vw') mk = 'volkswagen'; if (mk === 'mercedes') mk = 'mercedes-benz';
-    const md = slugify(model);
-    if (!mk || !md) return json(env, { ok: false, error: 'need_model', message: 'Make and model are required.' });
-    const yq = (yf ? '&make_date_from=' + yf : '') + (yt ? '&make_date_to=' + yt : '');
-    const mkUrl = function (p) { return 'https://en.autoplius.lt/ads/used-cars/' + mk + '/' + md + '?' + yq.slice(1) + (p > 1 ? '&page_nr=' + p : ''); };
-    let pages = await Promise.all([1, 2].map(function (n) { return getPage(mkUrl(n), 3600).catch(function (e) { return { status: 0, text: '', url: mkUrl(n) }; }); }));
-    if (blockedBy(pages[0])) { await new Promise(function (r) { setTimeout(r, 1200); }); pages = [await getPage(mkUrl(1), 3600).catch(function () { return { status: 0, text: '', url: mkUrl(1) }; })]; }
-    const search = mkUrl(1), b = blockedBy(pages[0]);
-    if (b) return json(env, { ok: false, source: 'autoplius', error: 'blocked', message: 'autoplius.lt refused the server request (' + b + ').', searchUrl: search });
-    if (pages[0].status === 404 || (pages[0].url || '').toLowerCase().indexOf('/' + mk + '/' + md) === -1) return json(env, { ok: false, source: 'autoplius', error: 'not_found', message: 'Make/model not found on autoplius.lt.', searchUrl: search });
-    let items = [];
-    pages.forEach(function (p) { if (p.status === 200) items = items.concat(parseAutopliusList(p.text, p.url)); });
-    items = dedupe(items);
-    later(ctx, memSave(env, memRowsFromItems(items, make, model, 'autoplius')));
-    return json(env, { ok: items.length > 0, source: 'autoplius', region: 'LT', label: 'autoplius.lt', searchUrl: search, items: items, error: items.length ? null : 'parse_failed', message: items.length ? null : 'No ads found on the page.' });
-  }
-  if (source === 'autoportaal') {
-    if (!make || !model) return json(env, { ok: false, error: 'need_model', message: 'Make and model are required.' });
-    const apMk = /^mercedes/i.test(make) ? 'Mercedes-Benz' : /^vw$/i.test(make) ? 'Volkswagen' : make;
-    /* autoportaal.ee has no "5 Series" or "E-Class" in its model search: take the make and keep that model line */
-    const apFam = (/^bmw$/i.test(make) && /^\d\s*series$/i.test(model)) || (/^mercedes/i.test(make) && /^[a-z]{1,3}-?class$/i.test(model));
-    const mkUrl = function (p) { return 'https://autoportaal.ee/et/kasutatud-autod?make=' + encodeURIComponent(apMk) + (apFam ? '' : '&model=' + encodeURIComponent(/^mazda$/i.test(make) ? model.replace(/^mazda\s*/i, '') : model)) + (yf ? '&year_min=' + yf : '') + (yt ? '&year_max=' + yt : '') + (p > 1 ? '&page=' + p : ''); };
-    const pages = await Promise.all([1, 2, 3, 4].map(function (n) { return getPage(mkUrl(n), 1800).catch(function () { return { status: 0, text: '', url: mkUrl(n) }; }); }));
-    const search = mkUrl(1), b = blockedBy(pages[0]);
-    if (b) return json(env, { ok: false, source: 'autoportaal', error: 'blocked', message: 'autoportaal.ee refused the server request (' + b + ').', searchUrl: search });
-    let items = [];
-    pages.forEach(function (p) { if (p.status === 200) items = items.concat(parseApList(p.text)); });
-    items = dedupe(items);
-    const w = function (x) { return String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ''); };
-    const mw = w(model), mkw = w(apMk);
-    items = items.filter(function (i) { return (!i.make || w(i.make) === mkw || w(i.make).indexOf(mkw) === 0 || mkw.indexOf(w(i.make)) === 0) && (!i.model || w(i.model) === mw || w(i.model).indexOf(mw) === 0 || modelFamilyOk(mkw, mw, w(i.model))); });
-    if (year && items.length >= 10) {
-      const inY = items.filter(function (i) { return i.year == null || (i.year >= (yf || year - 1) && i.year <= (yt || year + 1)); }).length;
-      if (inY / items.length < 0.5) return json(env, { ok: false, source: 'autoportaal', error: 'filters_ignored', message: 'autoportaal.ee did not apply the model/year filters.', searchUrl: search });
-    }
-    items.forEach(function (i) { delete i.make; delete i.model; delete i.name; });
-    later(ctx, memSave(env, memRowsFromItems(items, make, model, 'autoportaal')));
-    return json(env, { ok: items.length > 0, source: 'autoportaal', region: 'EE', label: 'autoportaal.ee', searchUrl: search, items: items, error: items.length ? null : 'parse_failed', message: items.length ? null : 'No ads found for this make/model.' });
-  }
-  if (source === 'auto24') {
-    /* auto24 search needs its own make and model numbers: read them from its own search form (cached for a day).
-       ab[]= is where the car stands: -1 Estonia, -2 Latvia, -3 Lithuania (the same database is shown on .ee/.lv/.lt). */
-    const LOC = { EE: -1, LV: -2, LT: -3 }, cc = String(q.get('cc') || 'EE').toUpperCase();
-    if (!LOC[cc]) return json(env, { ok: false, error: 'bad_source', message: 'Unknown country.' }, 400);
-    if (!make || !model) return json(env, { ok: false, error: 'need_model', message: 'Make and model are required.' });
-    const B = 'https://www.auto24.ee/kasutatud/nimekiri.php?a=101102';
-    const p0 = await getPage(B, 86400).catch(function () { return { status: 0, text: '' }; });
-    const bl0 = blockedBy(p0); if (bl0) return json(env, { ok: false, source: 'auto24' + cc.toLowerCase(), error: 'blocked', message: 'auto24 refused the server request (' + bl0 + ').', searchUrl: B });
-    const mkId = a24Pick(a24Options(p0.text, 'b'), make, true);
-    if (!mkId) return json(env, { ok: false, source: 'auto24' + cc.toLowerCase(), error: 'not_found', message: 'Make not found on auto24.', searchUrl: B });
-    const p1 = await getPage(B + '&b=' + mkId, 86400).catch(function () { return { status: 0, text: '' }; });
-    const mdId = a24Pick(a24Options(p1.text, 'bw[]'), model, false);
-    const mkUrl = function (k) { return B + '&b=' + mkId + (mdId ? '&bw=' + mdId : '&c=' + encodeURIComponent(model)) + (yf ? '&f1=' + yf : '') + (yt ? '&f2=' + yt : '') + '&ab%5B%5D=' + LOC[cc] + (k ? '&ak=' + k : ''); };
-    const pages = await Promise.all([0, 50].map(function (k) { return getPage(mkUrl(k), 1800).catch(function () { return { status: 0, text: '', url: mkUrl(k) }; }); }));
-    const search = mkUrl(0), b = blockedBy(pages[0]), src = 'auto24' + cc.toLowerCase();
-    if (b) return json(env, { ok: false, source: src, error: 'blocked', message: 'auto24 refused the server request (' + b + ').', searchUrl: search });
-    let items = [];
-    pages.forEach(function (p) { if (p.status === 200) items = items.concat(parseA24List(p.text)); });
-    items = dedupe(items);
-    /* with no model number the free-text filter may be loose: keep the rows that name the model */
-    if (!mdId) { const w = function (x) { return String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ''); }, mw = w(model).replace(/(series|seeria|class|klass)$/, ''); items = items.filter(function (i) { return mw && w(i.title).indexOf(mw) > -1; }); }
-    later(ctx, memSave(env, memRowsFromItems(items, make, model, 'auto24')));
-    return json(env, { ok: items.length > 0, source: src, region: cc, label: 'auto24 (' + cc + ')', searchUrl: search.replace('www.auto24.ee', cc === 'LV' ? 'www.auto24.lv' : cc === 'LT' ? 'www.auto24.lt' : 'www.auto24.ee'), modelId: mdId || null, items: items, error: items.length ? null : 'parse_failed', message: items.length ? null : 'No ads found for this make/model.' });
-  }
-  if (source === 'autogidas') {
-    if (!make || !model) return json(env, { ok: false, error: 'need_model', message: 'Make and model are required.' });
-    const agMk = /^mercedes/i.test(make) ? 'Mercedes-Benz' : /^vw$/i.test(make) ? 'Volkswagen' : make;
-    const mkUrl = function (p) { return 'https://autogidas.lt/skelbimai/automobiliai/?f_1=' + encodeURIComponent(agMk) + '&f_model_14=' + encodeURIComponent(model) + (yf ? '&f_41=' + yf : '') + (yt ? '&f_42=' + yt : '') + (p > 1 ? '&page=' + p : ''); };
-    /* its terms forbid programs (see NO_SERVER_FETCH): only the address is given, the user opens it and presses the bookmark */
-    return json(env, { ok: false, source: 'autogidas', error: 'bookmark_only', message: 'autogidas.lt does not allow automated reading, so the server does not open it.', searchUrl: mkUrl(1) });
-  }
-  return json(env, { ok: false, error: 'bad_source', message: 'Unknown source.' }, 400);
+  return json(env, { ok: false, error: 'bad_source', message: 'Only ss.com is searched for ads (source=ss). Prices abroad: /api/europe.' }, 400);
 }
 /* auto24 search form: the options of one <select name="..."> as [{v, t, group}] ("(kõik)" = the whole model line) */
 function a24Options(html, name) {
@@ -1576,39 +1449,6 @@ async function hSeller(env, q, ctx) {
     out.items = parseSsList(sh, su).filter(function (i) { return /\/transport\/cars\//.test(i.url || ''); }).map(function (i) { const m = (i.url || '').match(/\/cars\/([^/]+)\/([^/]+)\//); i.mk = m ? m[1] : null; i.md = m ? m[2] : null; return i; }).slice(0, 120);
   }
   return json(env, out);
-}
-
-/* Salvage / insurance auction history by VIN (Copart, IAAI) from the public pages of vincheck.it.com */
-function vcText(h) { return strip(String(h).replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ')).replace(/\s+/g, ' '); }
-function parseVcLot(html, url) {
-  const t = vcText(html);
-  const g = function (re) { const m = t.match(re); return m ? m[1].trim() : null; };
-  const odo = g(/Odometer\s+([\d,]+)\s*mi/i), price = g(/Price\s+Sold for \$([\d,]+)/i) || g(/sold for \$([\d,]+)/i);
-  const photos = []; const re = /img\/auction\?u=([^"'&\s]+)/g; let m;
-  while ((m = re.exec(html)) && photos.length < 24) { try { const u = decodeURIComponent(m[1]); if (/^https:\/\//.test(u) && photos.indexOf(u) < 0) photos.push(u); } catch (e) { } }
-  return { url: url, lot: g(/Lot #\s*(\d+)/i), source: g(/Source\s+([A-Z]{3,10})/), date: g(/Sale date\s+(\d{4}-\d{2}-\d{2})/i), damage: g(/Primary damage\s+([A-Z][A-Z &\/\-]+?)\s+(?:Secondary|Title|Has keys)/), damage2: g(/Secondary damage\s+([A-Z][A-Z &\/\-]+?)\s+(?:Title|Has keys)/),
-    title: g(/Title document\s+(.+?)\s+Has keys/i), keys: g(/Has keys\s+(Yes|No)/i), location: g(/Location\s+(.+?)\s+Sale date/i), odometer_mi: odo ? parseInt(odo.replace(/,/g, ''), 10) : null,
-    price_usd: price ? parseInt(price.replace(/,/g, ''), 10) : null, retail_usd: (function () { const r = g(/estimated retail \(undamaged\) value is \$([\d,]+)/i); return r ? parseInt(r.replace(/,/g, ''), 10) : null; })(), photos: photos };
-}
-async function hVinHistory(env, q) {
-  const vin = String(q.get('vin') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) return json(env, { ok: false, error: 'bad_vin' }, 400);
-  const base = 'https://vincheck.it.com';
-  const p = await getPage(base + '/vin/' + vin, 86400).catch(function () { return { status: 0, text: '' }; });
-  if (p.status === 404 || (p.status === 200 && p.text.indexOf(vin) < 0)) return json(env, { ok: true, vin: vin, found: false, source: 'vincheck.it.com' });
-  if (p.status !== 200) return json(env, { ok: false, vin: vin, error: blockedBy(p) ? 'blocked' : 'unavailable', status: p.status });
-  const t = vcText(p.text);
-  const n = parseInt((t.match(/Auction records\s+(\d+)/i) || t.match(/with (\d+) auction record/i) || [])[1] || '0', 10);
-  const lotLinks = []; const re = /href="(\/auctions\/lot\/\d+[^"]*)"/g; let m;
-  while ((m = re.exec(p.text))) if (lotLinks.indexOf(m[1]) < 0) lotLinks.push(m[1]);
-  if (!n && !lotLinks.length) return json(env, { ok: true, vin: vin, found: false, source: 'vincheck.it.com' });
-  const lots = [];
-  for (const l of lotLinks.slice(0, 3)) {
-    const lp = await getPage(base + l, 86400).catch(function () { return { status: 0, text: '' }; });
-    if (lp.status === 200) lots.push(parseVcLot(lp.text, base + l));
-  }
-  const summary = { title: (t.match(/decodes to an? (\d{4} [^,(]+)/) || [])[1] || null, damage: (t.match(/primary damage ([A-Z][A-Z &\/\-]+?),/) || [])[1] || null };
-  return json(env, { ok: true, vin: vin, found: true, records: n || lots.length, summary: summary, lots: lots, page: base + '/vin/' + vin, source: 'vincheck.it.com' });
 }
 
 async function hSearch(env, q) {
@@ -1885,8 +1725,8 @@ async function hMemory(env, q) {
     if (me) { const h = await env.DB.prepare('SELECT t, p, km FROM hist WHERE id = ?1 ORDER BY t LIMIT 40').bind(id).all(); out.self = { first: { t: me.ft, p: me.fp, km: me.fkm }, last: { t: me.lt, p: me.lp, km: me.lkm }, seen: me.n, hist: h.results || [] }; }
   }
   const vin = vinQ.length === 17 ? vinQ : (me && me.vin) || null;
-  if (vin) { const r = await env.DB.prepare('SELECT id, src, title, ft, fp, fkm, lt, lp, lkm, gone FROM ads WHERE vin = ?1 AND id IS NOT ?2 ORDER BY ft LIMIT 10').bind(vin, id).all(); out.vin = r.results || []; }
-  if (me && me.seller) { const r = await env.DB.prepare('SELECT id, src, title, yr, ft, fp, fkm, lt, lp, lkm, gone FROM ads WHERE seller = ?1 AND id IS NOT ?2 AND mk = ?3 AND md = ?4 AND (yr IS NULL OR ?5 IS NULL OR ABS(yr - ?5) <= 1) ORDER BY ft LIMIT 10').bind(me.seller, id, me.mk, me.md, me.yr).all(); out.seller = r.results || []; }
+  if (vin) { const r = await env.DB.prepare('SELECT id, src, title, ft, fp, fkm, lt, lp, lkm, gone FROM ads WHERE vin = ?1 AND src = \'ss\' AND id IS NOT ?2 ORDER BY ft LIMIT 10').bind(vin, id).all(); out.vin = r.results || []; }
+  if (me && me.seller) { const r = await env.DB.prepare('SELECT id, src, title, yr, ft, fp, fkm, lt, lp, lkm, gone FROM ads WHERE seller = ?1 AND src = \'ss\' AND id IS NOT ?2 AND mk = ?3 AND md = ?4 AND (yr IS NULL OR ?5 IS NULL OR ABS(yr - ?5) <= 1) ORDER BY ft LIMIT 10').bind(me.seller, id, me.mk, me.md, me.yr).all(); out.seller = r.results || []; }
   const mk = memNorm(q.get('make') || (me && me.mk)), md = memNorm(q.get('model') || (me && me.md)), yr = parseInt(q.get('year') || (me && me.yr) || '', 10) || null;
   if (mk && md) {
     const r = await env.DB.prepare("SELECT id, yr, fp, lp, fkm, ft, lt, gone, posted, cat, title, ck, sd FROM ads WHERE src = 'ss' AND mk = ?1 AND md = ?2 AND (?3 IS NULL OR yr IS NULL OR ABS(yr - ?3) <= 2) ORDER BY ft DESC LIMIT 4000").bind(mk, md, yr).all();
@@ -1895,7 +1735,7 @@ async function hMemory(env, q) {
       const qs = env.DB.prepare("SELECT cat, t FROM trk WHERE src = 'ss' AND cat IN (" + cats.map(function () { return '?'; }).join(',') + ')');
       ((await qs.bind.apply(qs, cats).all()).results || []).forEach(function (x) { tk[x.cat] = x.t; });
     }
-    const tot = await env.DB.prepare('SELECT COUNT(*) AS n FROM ads WHERE mk = ?1 AND md = ?2').bind(mk, md).first();
+    const tot = await env.DB.prepare('SELECT COUNT(*) AS n FROM ads WHERE src = \'ss\' AND mk = ?1 AND md = ?2').bind(mk, md).first();
     const ls = lifeStats(rows, tk, Date.now());
     out.market = Object.assign({ tracked: tot ? tot.n : 0, sold: ls.events }, ls);
   }
@@ -1996,7 +1836,7 @@ async function hTrend(env, q) {
   const mk = memNorm(q.get('make')), md = memNorm(q.get('model')), yr = parseInt(q.get('year') || '', 10) || null;
   if (!mk || !md) return json(env, { ok: false, error: 'need_model' }, 400);
   const DAY = 86400000, WEEK = 7 * DAY, now = Date.now(), from = now - 13 * WEEK;
-  const r = await env.DB.prepare('SELECT a.id, a.ft, a.lt, a.gone, h.t, h.p FROM ads a JOIN hist h ON h.id = a.id WHERE a.mk = ?1 AND a.md = ?2 AND (?3 IS NULL OR a.yr IS NULL OR ABS(a.yr - ?3) <= 1) AND a.lt > ?4 ORDER BY h.t LIMIT 8000').bind(mk, md, yr, from).all();
+  const r = await env.DB.prepare('SELECT a.id, a.ft, a.lt, a.gone, h.t, h.p FROM ads a JOIN hist h ON h.id = a.id WHERE a.src = \'ss\' AND a.mk = ?1 AND a.md = ?2 AND (?3 IS NULL OR a.yr IS NULL OR ABS(a.yr - ?3) <= 1) AND a.lt > ?4 ORDER BY h.t LIMIT 8000').bind(mk, md, yr, from).all();
   const ads = {}; (r.results || []).forEach(function (x) { const a = ads[x.id] || (ads[x.id] = { ft: x.ft, lt: x.lt, gone: x.gone, h: [] }); if (x.p > 0) a.h.push([x.t, x.p]); });
   const priceAt = function (a, t) { let p = null; for (const e of a.h) { if (e[0] <= t) p = e[1]; else break; } return p; };
   const med = function (v) { if (!v.length) return null; const b = v.slice().sort(function (x, y) { return x - y; }); const k = b.length >> 1; return b.length % 2 ? b[k] : (b[k - 1] + b[k]) / 2; };
@@ -2023,7 +1863,7 @@ async function hTrend(env, q) {
 const PUSH_SUB = 'https://digitalcreatorhub.github.io/carscout/';
 const PUSH_HOSTS = [/(^|\.)fcm\.googleapis\.com$/, /(^|\.)googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /(^|\.)push\.apple\.com$/, /(^|\.)notify\.windows\.com$/];
 const PZ_EVERY = 15 * 60000, PZ_FRESH_DAYS = 7;
-const PZ_SRC = { LV: ['ss', null, 'ss.lv'], LT: ['autoplius', null, 'autoplius.lt'], EE: ['autoportaal', null, 'autoportaal.ee'], DE: ['as24', 'D', 'AutoScout24 DE'] };
+const PZ_SRC = { LV: ['ss', null, 'ss.lv'] };
 const PZ_BAD = /bojāt|bojāj|avārij|avarēj|avarēt|avarij|avarii|sasist|pēc trieciena|rezerves daļ|uz daļām|на запчаст|бит(?:ая|ый|ое|ой|ую)(?![а-яё])|после (?:дтп|аварии|удара)|был[аио]? в (?:дтп|аварии)|аварийн|поврежд|damaged|damage\b|crashed|accident|for parts|unfall|beschädigt|hagelschaden|salvage|daužt|kahjustat|не на ходу|nav uz ceļa/i;
 /* phrases that say the car is NOT damaged ("bez avārijām", "без аварий", "unfallfrei"): cut out before looking for damage words */
 const PZ_OKPH = /bez\s+(?:avārij|bojājum|bojā[jļ])\w*|nav\s+(?:bojāt|bojāj|avārij|avarē|biju(?:si|sī|šas|sas)?\s+avārij|bijis\s+avārij)\w*|nebija?\s+avārij\w*|neavarē\w*|без\s+(?:дтп|аварий|аварии|повреждений|ударов)\w*|(?:повреждений|аварий|дтп)\s+нет|не\s+был[аио]?\s+в\s+(?:дтп|аварии|авариях)|в\s+(?:дтп|авариях?)\s+не\s+был\w*|не\s*(?:битая|битый|битое|бит)(?![а-яё])|unfallfrei|ohne\s+unfall\w*|unbeschädigt|(?:no|without)\s+(?:damage|accident)s?\w*|accident[\s-]?free|undamaged|be\s+avarij\w*|nedaužt\w*|avariivaba|avariideta/gi;
@@ -2388,6 +2228,8 @@ function eciModel(make, model) {
   return w.join(' ');
 }
 const ECI_KM = [[25000, 15000], [50000, 38000], [100000, 75000], [150000, 125000], [Infinity, 200000]];
+/* the page to cite, without the tracking marks */
+function eciUrl(u) { try { const x = new URL(u); if (x.origin !== ECI) return null; ['utm_source', 'utm_medium', 'utm_campaign'].forEach(function (k) { x.searchParams.delete(k); }); return x.href; } catch (e) { return null; } }
 async function eciAsk(body) {
   const r = await fetch(ECI + '/api/v1/tools/get_used_car_prices', { method: 'POST', headers: { 'content-type': 'application/json', 'accept': 'application/json', 'user-agent': EU_UA }, body: JSON.stringify(body) });
   let j = null; try { j = await r.json(); } catch (e) { } return { status: r.status, j: j };
@@ -2398,7 +2240,7 @@ async function hEurope(env, q) {
   const FU = { petrol: 'petrol', diesel: 'diesel', electric: 'bev', phev: 'phev', hev: 'hev', lpg: 'lpg' }, fuel = FU[q.get('fuel')] || '';
   const km = parseInt(q.get('km') || '', 10), kmv = km >= 0 ? ECI_KM.filter(function (b) { return km < b[0]; })[0][1] : null;
   const kw = parseInt(q.get('kw') || '', 10), kwv = kw >= 20 && kw <= 900 ? Math.round(kw / 5) * 5 : null, md = eciModel(make, model);
-  const key = ['eci1', make, md, year, fuel, kmv || '', kwv || ''].join('|').toLowerCase(); let why = '';
+  const key = ['eci2', make, md, year, fuel, kmv || '', kwv || ''].join('|').toLowerCase(); let why = '';
   const got = await euCached(env, key, EU_DAY, async function () {
     const body = { make: make, model: md, year: year, lang: 'en' }; if (fuel) body.fuel = fuel; if (kmv) body.mileage_km = kmv; if (kwv) body.power_kw = kwv;
     const a = await eciAsk(body);
@@ -2406,10 +2248,10 @@ async function hEurope(env, q) {
     if (a.status !== 200 || !a.j || !Array.isArray(a.j.results)) { why = 'HTTP ' + a.status; return null; }
     const rows = a.j.results.filter(function (x) { return x && ECI_CC[x.country] && x.stats && x.stats.median > 0; }).map(function (x) {
       const s = x.stats, m = x.matched || {};
-      return { cc: x.country, n: s.cars, dealers: s.dealers, p25: s.p25, median: s.median, p75: s.p75, km: s.median_km, firm: !!s.firm, yf: m.years ? m.years.from : null, yt: m.years ? m.years.to : null, fuel: m.fuel || null, kmBand: m.km_band || null, kwBand: m.power_band || null, widened: x.widened || [], url: /^https:\/\/eurocarindex\.com\//.test(x.url || '') ? x.url : null };
+      return { cc: x.country, n: s.cars, dealers: s.dealers, p25: s.p25, median: s.median, p75: s.p75, km: s.median_km, firm: !!s.firm, yf: m.years ? m.years.from : null, yt: m.years ? m.years.to : null, fuel: m.fuel || null, kmBand: m.km_band || null, kwBand: m.power_band || null, widened: x.widened || [], url: eciUrl(x.url) };
     /* a figure for all registration years, or for years far from this car's, says nothing about this car */
-    }).filter(function (x) { return x.yf && x.yf >= year - 1 && x.yt <= year + 1; });
-    return { name: a.j.name || (make + ' ' + md), date: a.j.data_date || null, url: /^https:\/\/eurocarindex\.com\//.test(a.j.url || '') ? a.j.url : ECI + '/en/prices/', rows: rows };
+    }).filter(function (x) { return x.yf && x.yf >= year - 1 && x.yt <= year + 1 && (!fuel || x.fuel) && (!kmv || x.kmBand); });   // nor one for another fuel or for every mileage
+    return { name: a.j.name || (make + ' ' + md), date: a.j.data_date || null, url: eciUrl(a.j.url) || ECI + '/en/prices/', rows: rows };
   });
   if (!got) return json(env, { ok: false, error: 'source_down', message: 'EuroCarIndex did not answer' + (why ? ' (' + why + ')' : '') + '.' });
   if (got.none || !got.rows.length) return json(env, { ok: false, error: 'not_found', model: md, suggestions: got.sug || undefined, message: 'EuroCarIndex has no figure for this model and year.' });
@@ -2462,7 +2304,6 @@ export default {
       if (u.pathname === '/api/tg/link') return await hTgLink(env, u.searchParams, request);
       if (u.pathname === '/api/search') return await hSearch(env, u.searchParams);
       if (u.pathname === '/api/seller') return await hSeller(env, u.searchParams, ctx);
-      if (u.pathname === '/api/vinhist') return await hVinHistory(env, u.searchParams);
       if (u.pathname === '/api/debug') return await hDebug(env, u.searchParams);
       if (u.pathname === '/api/img') return await hImg(env, u.searchParams);
       if (u.pathname === '/api/photogen') return await hPhotoGen(env, u.searchParams, ctx);
