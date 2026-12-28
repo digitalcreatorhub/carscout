@@ -14,7 +14,7 @@
  * Settings (Workers > your worker > Settings > Variables):
  *   ALLOW_ORIGIN  optional, e.g. https://yourname.github.io  (default: any origin)
  */
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 
 const HOSTS = [
   /(^|\.)ss\.(com|lv)$/, /(^|\.)autoplius\.lt$/, /(^|\.)autogidas\.lt$/, /(^|\.)auto24\.(ee|lv|lt|fi|ru)$/,
@@ -1032,11 +1032,13 @@ async function hImport(env, request) {
 }
 
 /* Sites whose terms forbid automated access: the server never opens their pages itself, whoever pastes the link. The user opens the page in their own browser and presses the
-   CarScout bookmark (POST /api/import reads the HTML they send). kleinanzeigen.de: Nutzungsbedingungen section 5 no. 1 (read 30 Oct 2026). */
-const NO_SERVER_FETCH = [/(^|\.)kleinanzeigen\.de$/];
+   CarScout bookmark (POST /api/import reads the HTML they send). kleinanzeigen.de: Nutzungsbedingungen section 5 no. 1 (read 30 Oct 2026).
+   Read 28 Dec 2026: autogidas.lt, Naudojimo taisykles 2.2 (robots and programs may not collect the content); otomoto.pl, Regulamin 3.15 (any use of the content
+   needs the consent of Grupa OLX, passing the data on in another service is forbidden). */
+const NO_SERVER_FETCH = [/(^|\.)kleinanzeigen\.de$/, /(^|\.)autogidas\.lt$/, /(^|\.)otomoto\.pl$/];
 function bookmarkOnly(u) { try { const h = new URL(u).hostname; return NO_SERVER_FETCH.some(function (re) { return re.test(h); }); } catch (e) { return false; } }
 function bookmarkOnlyReply(env, u) {
-  return json(env, { ok: false, error: 'bookmark_only', source: new URL(u).hostname, message: new URL(u).hostname + ' does not allow automated reading, so the server does not open it. Open the page in your browser and press the CarScout bookmark.' });
+  return json(env, { ok: false, error: 'bookmark_only', source: new URL(u).hostname, message: new URL(u).hostname + ' does not allow automated reading, so the server does not open it. Use a screenshot or the text of the ad (on a computer: the CarScout bookmark).' });
 }
 
 /* ---------------- handlers ---------------- */
@@ -1325,17 +1327,8 @@ async function hComps(env, q, ctx) {
     if (!make || !model) return json(env, { ok: false, error: 'need_model', message: 'Make and model are required.' });
     const agMk = /^mercedes/i.test(make) ? 'Mercedes-Benz' : /^vw$/i.test(make) ? 'Volkswagen' : make;
     const mkUrl = function (p) { return 'https://autogidas.lt/skelbimai/automobiliai/?f_1=' + encodeURIComponent(agMk) + '&f_model_14=' + encodeURIComponent(model) + (yf ? '&f_41=' + yf : '') + (yt ? '&f_42=' + yt : '') + (p > 1 ? '&page=' + p : ''); };
-    const pages = await Promise.all([1, 2].map(function (n) { return getPage(mkUrl(n), 1800).catch(function () { return { status: 0, text: '', url: mkUrl(n) }; }); }));
-    const search = mkUrl(1), b = blockedBy(pages[0]);
-    if (b) return json(env, { ok: false, source: 'autogidas', error: 'blocked', message: 'autogidas.lt refused the server request (' + b + ').', searchUrl: search });
-    let items = [];
-    pages.forEach(function (p) { if (p.status === 200) items = items.concat(parseAgList(p.text)); });
-    items = dedupe(items);
-    /* an unknown model name gives the whole make: keep the cards whose title names the model */
-    const w = function (x) { return String(x || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ''); }, mw = w(model), mkw = w(agMk);
-    items = items.filter(function (i) { const t = w(i.title).replace(mkw, ''); return !mw || t.indexOf(mw) === 0 || modelFamilyOk(mkw, mw, t); });
-    later(ctx, memSave(env, memRowsFromItems(items, make, model, 'autogidas')));
-    return json(env, { ok: items.length > 0, source: 'autogidas', region: 'LT', label: 'autogidas.lt', searchUrl: search, items: items, error: items.length ? null : 'parse_failed', message: items.length ? null : 'No ads found for this make/model.' });
+    /* its terms forbid programs (see NO_SERVER_FETCH): only the address is given, the user opens it and presses the bookmark */
+    return json(env, { ok: false, source: 'autogidas', error: 'bookmark_only', message: 'autogidas.lt does not allow automated reading, so the server does not open it.', searchUrl: mkUrl(1) });
   }
   return json(env, { ok: false, error: 'bad_source', message: 'Unknown source.' }, 400);
 }
@@ -1687,8 +1680,8 @@ function adKey(url) {
   const u = String(url || '');
   let m = u.match(/ss\.(?:com|lv)\/msg\/(?:[a-z]{2}\/)?[^?#]*?\/([a-z0-9]{4,})\.html/i); if (m) return 'ss:' + m[1].toLowerCase();
   m = u.match(/autoplius\.lt\/[^?#]*?-(\d{5,})\.html/i); if (m) return 'ap:' + m[1];
-  m = u.match(/autoscout24\.[a-z.]+\/(?:offers|angebote|annonces|aanbod|ofertas)\/[^?#]*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i); if (m) return 'as:' + m[1].toLowerCase();
-  m = u.match(/autoportaal\.ee\/[a-z]{2}\/kasutatud-autod\/(\d+)/i); if (m) return 'ee:' + m[1];
+  m = u.match(/autoscout24\.[a-z.]+\/(?:offers|angebote|annonces|offres|aanbod|ofertas|anuncios|annunci)\/[^?#]*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i); if (m) return 'as:' + m[1].toLowerCase();
+  m = u.match(/autoportaal\.ee\/[a-z]{2}\/(?:kasutatud-autod|used-cars|poderzhannye-avtomobili)\/(\d+)/i); if (m) return 'ee:' + m[1];
   return null;
 }
 function memNorm(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/mercedes-benz/, 'mercedes').replace(/[^a-z0-9]+/g, ''); }
