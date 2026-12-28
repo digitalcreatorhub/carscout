@@ -156,15 +156,22 @@ const SCEN = [
     expect: v => [[/Литва[^€]*9 объявл/.test(v.markets) && !/30 000 €/.test(v.markets), 'the 9 Audi A6 ads the user brought from autoplius are the Lithuanian market (the BMW search is not used for an Audi)', v.markets.slice(0, 400)],
       [v.region === 'Латвия' && /Рыночная цена/.test(v.verdict), 'the verdict is still based on Latvia (the car is on ss.lv)', v.region + ' | ' + v.verdict],
       [v.srcs.length > 0, 'the sources list says these ads were opened by the user', v.srcs]] },
-  /* Germany: AutoScout24 DE (10 ads) + an autouncle.de search page the user opened (12 ads, 3 of them the same cars as on AutoScout24) are ONE German market: 10 + 12 - 3 = 19 */
-  { id: 'import-autouncle-pooled-de', url: asUrl(97), cc: 'DE', price: 11000, comps: { ss: items(20, 15500, 'ss'), D: items(10, 11400, 'as') },
-    imports: [{ source: 'autouncle.de', region: 'DE', url: 'https://www.autouncle.de/de/gebrauchtwagen/Audi/A6', mk: 'audi', md: 'a6',
-      items: [...items(10, 11400, 'as').slice(0, 3).map((i, k) => ({ ...i, url: 'https://www.autouncle.de/de/d/' + (228000 + k) + '-gebraucht-audi-a6' })), ...items(9, 11450, 'as').map((i, k) => ({ ...i, url: 'https://www.autouncle.de/de/d/' + (229000 + k) + '-gebraucht-audi-a6' }))] }],
-    expect: v => [[v.region === 'Германия', 'a German ad is still compared with Germany', v.region],
-      [/19 похожих/.test(v.basis), 'AutoScout24 DE and the autouncle.de page are one market, the 3 cars on both counted once (10 + 12 - 3 = 19)', v.basis],
-      [!/Подозрительно/.test(v.verdict) && !v.fraud, 'a normal German price is not suspicious', v.verdict]] },
-  { id: 'import-offers-bookmark', url: 'https://www.ss.com/msg/ru/transport/cars/audi/a6/zzimp2.html', price: 15200, comps: { ss: items(20, 15500, 'ss') }, blockedSearch: true,
-    expect: v => [[/не пускают сервер/.test(v.markets) && /CarScout/.test(v.markets), 'the markets panel shows how to add the sites that refused the server, with the bookmark button', v.markets.slice(0, 300)]] },
+  /* Europe comes from open data only: the medians per country are shown with their source, date and licence, and next to them how prices moved (Eurostat) */
+  { id: 'europe-open-data', url: 'https://www.ss.com/msg/ru/transport/cars/audi/a6/zzeu1.html', price: 15200, comps: { ss: items(20, 15500, 'ss'), D: items(40, 12000, 'as'), NL: items(12, 13000, 'as'), I: items(12, 11000, 'as'), EUR: items(90, 12500, 'as') },
+    index: { ok: true, source: 'Eurostat', url: 'https://ec.europa.eu/eurostat/', months: Array.from({ length: 61 }, (_, k) => `${2021 + Math.floor((k + 10) / 12)}-${String((k + 10) % 12 + 1).padStart(2, '0')}`), series: { LV: Array.from({ length: 61 }, (_, k) => k === 60 ? 90 : k === 48 ? 100 : k === 24 ? 120 : k === 0 ? 75 : 95), EU: Array.from({ length: 61 }, (_, k) => k === 60 ? null : 100) } },
+    expect: v => [[v.region === 'Латвия' && /20 похожих/.test(v.basis), 'an ss.lv car is judged by the Latvian market, Europe is only shown', v.region + ' | ' + v.basis],
+      [/Европа, 8 стран/.test(v.markets) && /Германия/.test(v.markets) && /Нидерланды/.test(v.markets) && /Италия/.test(v.markets), 'the markets panel has the countries and Europe as a whole', v.markets.slice(0, 500)],
+      [/Источник: EuroCarIndex \(CC BY 4\.0\)/.test(v.markets) && /28 дек/.test(v.markets) && /регистрация не учтены/.test(v.markets), 'the source, the licence and the date are named', v.markets.slice(0, 900)],
+      [/Объявлений прочитано 20\b/i.test(v.body) && (v.body.match(/готовая статистика/g) || []).length === 1, 'only real ads are counted as read; the statistics are one line among the sources', (v.body.match(/Объявлений прочитано.{0,20}/i) || [''])[0]],
+      [/за год −10,0% (0,0%|–) ≈ 17 200 €/.test(v.markets) && /за 3 года −25,0%/.test(v.markets) && /за 5 лет \+20,0%/.test(v.markets) && /Eurostat, 11\.2026/.test(v.markets), 'how prices moved: the change and what such a car cost then, from the Eurostat index', (v.markets.match(/Как менялись.{0,400}/) || [''])[0]],
+      [v.compsAsked.length === 1 && /source=ss/.test(v.compsAsked[0]) && v.europeAsked.length === 1, 'one question to ss.lv and one to the open data, no other site', v.compsAsked.concat(v.europeAsked)],
+      [!/AutoScout24|autoplius|autoportaal|auto24|закладк/i.test(v.body), 'no other car site is named', (v.body.match(/.{30}(AutoScout24|autoplius|autoportaal|auto24|закладк).{20}/i) || [])[0]]] },
+  /* a car that is rare in Latvia: the verdict comes from the European figures, says so and stays approximate */
+  { id: 'europe-rare-in-latvia', url: 'https://www.ss.com/msg/ru/transport/cars/audi/a6/zzeu2.html', price: 7000, comps: { ss: items(2, 15500, 'ss'), D: items(40, 12000, 'as'), NL: items(12, 13000, 'as'), EUR: items(90, 12500, 'as') },
+    expect: v => [[/Европ/.test(v.region + v.basis), 'with 2 similar ads in Latvia the comparison is with Europe and says so', v.region + ' | ' + v.basis],
+      [/мало \(2\)/.test(v.notes) && /ввоз|доставк/i.test(v.notes), 'the notes say how few ads Latvia has and that import costs are not included', v.notes.slice(0, 600)],
+      [!/Подозрительно/.test(v.verdict) && !v.fraud, 'a price far below Europe is not called suspicious', v.verdict],
+      [/ориентировочно/i.test(v.verdict) && /середина цен 90 таких же машин/.test(v.basis) && /EuroCarIndex/.test(v.basis) && !/объявл\. в Европе|Показать эти/.test(v.basis), 'approximate, and the middle price of a source is not called similar ads', v.verdict + ' | ' + v.basis]] },
   /* the real market of the user's A6 C8 2018, 140 000 km, 22 200 €: Latvia has one C8 diesel (2019), Estonia several (45/50 TDI, some listed as "hybrid" = mild hybrid).
      The car is judged as a 2019 C8 against the C8 cars of Latvia and Estonia; the old C7 bodies are left out */
   { id: 'real-a6-c8-2018', url: 'https://www.ss.com/msg/ru/transport/cars/audi/a6/zzreal1.html', price: 22200, images: PHOTOS, photo: { ok: true, gen: 'C8', votes: ['C8', 'C8'] },
@@ -332,12 +339,15 @@ SCEN.push({ id: 'moto-ss', url: 'https://www.ss.com/msg/ru/transport/moto-transp
     [!v.panels.some(id => /^(a-weak|a-trims|a-flags|a-checks)$/.test(id)) && !/k-lv/.test(v.calc), 'motorcycle: car-only panels (weak points, trims, car checks, import calculator) are not shown', v.panels.join(',') + ' ' + v.calc],
     [!v.photoAsked.length, 'motorcycle: no car generation photo check', v.photoAsked.join(' ')]]; } });
 
+/* what /api/europe would answer for the lists of a scenario: the median and the middle half; fewer than 5 cars are never published */
+const europe = (c) => { const q = (a, k) => a[Math.min(a.length - 1, Math.floor(a.length * k))], rows = [['D', 'DE'], ['NL', 'NL'], ['B', 'BE'], ['F', 'FR'], ['I', 'IT'], ['EUR', 'EU']].filter(x => ((c || {})[x[0]] || []).length >= 5).map(([k, cc]) => { const p = c[k].map(i => i.price).sort((a, b) => a - b), km = c[k].map(i => i.km).sort((a, b) => a - b); return { cc, n: p.length, dealers: p.length, p25: p.length >= 10 ? q(p, 0.25) : null, median: q(p, 0.5), p75: p.length >= 10 ? q(p, 0.75) : null, km: q(km, 0.5), firm: p.length >= 30, yf: 2018, yt: 2018, fuel: 'diesel', kmBand: '100-150k', widened: [], url: 'https://eurocarindex.com/en/prices/audi/a6/' }; });
+  return rows.length ? { ok: true, source: 'EuroCarIndex', licence: 'CC BY 4.0', name: 'Audi A6', date: '2026-12-28', url: 'https://eurocarindex.com/en/prices/audi/a6/', rows } : { ok: false, error: 'not_found' }; };
 const b = await chromium.launch(process.env.PW_EXEC ? { executablePath: process.env.PW_EXEC } : {});
 const errs = [];
 for (const sc of SCEN) {
   const ctx = await b.newContext({ viewport: { width: sc.width || 1280, height: 900 }, isMobile: (sc.width || 1280) < 500, hasTouch: (sc.width || 1280) < 500 }); const pg = await ctx.newPage();
   pg.on('pageerror', e => errs.push(sc.id + ': ' + e.message));
-  const photoAsked = [], imgReq = [], pxReq = [], compsAsked = [];
+  const photoAsked = [], imgReq = [], pxReq = [], compsAsked = [], europeAsked = [];
   await pg.route('**/*', async r => {
     const u = r.request().url();
     /* the photos of the test ads: a 1x1 picture, counted; "refuse" = the site does not give its photos to another page */
@@ -349,6 +359,8 @@ for (const sc of SCEN) {
       if (x.pathname === '/api/listing') body = { ok: true, ...(sc.extra || {}), images: sc.images, title: 'Audi A6 Avant', source: sc.listing ? new URL(sc.url).hostname : sc.cc ? 'autoscout24' : 'ss', parser: sc.listing ? 'auto24' : undefined, listing: sc.listing || { make: 'Audi', model: 'A6', year: 2018, mileage_km: 150000, asking_price: sc.price, fuel: 'diesel', gearbox: 'automatic', engine_l: 2.0, description: sc.desc || 'Audi A6 Avant 2.0 TDI', src: {} } };
       else if (x.pathname === '/api/import') body = sc.imp || { ok: false, error: 'test' };
       else if (x.pathname === '/api/photogen') { photoAsked.push(x.searchParams.toString()); body = sc.photo || { ok: false, error: 'no_ai' }; }
+      else if (x.pathname === '/api/europe') { europeAsked.push(x.searchParams.toString()); body = europe(sc.comps); }
+      else if (x.pathname === '/api/priceindex') body = sc.index || { ok: false, error: 'test' };
       else if (x.pathname === '/api/comps') { compsAsked.push(x.searchParams.toString()); const s = x.searchParams.get('source'), cy = x.searchParams.get('cy'); const its = s === 'ss' ? sc.comps.ss : s === 'as24' ? sc.comps[cy] : s === 'autoportaal' ? sc.comps.ee : s === 'auto24' ? sc.comps['a24' + String(x.searchParams.get('cc')).toLowerCase()] : s === 'autogidas' ? sc.comps.ag : null; body = its ? Object.assign({ ok: true, items: its }, s === 'ss' && sc.ssExtra || {}) : { ok: false, error: 'blocked', searchUrl: sc.blockedSearch && s === 'autoplius' ? 'https://en.autoplius.lt/ads/used-cars/audi/a6' : undefined }; }
       else if (x.pathname !== '/') body = { ok: false, error: 'test' };
       return r.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -360,6 +372,8 @@ for (const sc of SCEN) {
   });
   if (sc.lateClock) await pg.addInitScript(() => { const raf = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = f => raf(t => f(t - 300)); window.__neg = [];
     new MutationObserver(l => l.forEach(m => { const x = (m.target.textContent || '').trim(); if (/^[-−]\d[\d\s.,]*€$/.test(x)) window.__neg.push(x); })).observe(document, { subtree: true, childList: true, characterData: true }); });
+  const more = [['ee', 'EE', 'autoportaal.ee'], ['a24ee', 'EE', 'auto24.ee'], ['a24lv', 'LV', 'auto24.lv']].filter(x => (sc.comps || {})[x[0]]).map(x => ({ source: x[2], region: x[1], url: 'https://' + x[2] + '/' + x[0], mk: 'audi', md: 'a6', items: sc.comps[x[0]] }));
+  if (more.length) sc.imports = [...(sc.imports || []), ...more];
   if (sc.imports) await pg.addInitScript(a => { try { localStorage.setItem('carscout_imports', JSON.stringify(a.map(x => ({ ...x, at: Date.now() - 3600e3 })))); } catch (e) { } }, sc.imports);
   await pg.addInitScript(() => { try { localStorage.setItem('carscout_lang', 'ru'); localStorage.setItem('carscout_api', 'https://carscout.pmax70095.workers.dev'); } catch (e) { } });
   await pg.goto(SITE + (SITE.startsWith('file:') ? '' : '?r=' + Date.now()));
@@ -376,7 +390,7 @@ for (const sc of SCEN) {
   v.life = await t('#a-life', 2000); v.hist = await t('#a-hist', 300); v.body = await pg.evaluate(() => document.body.innerText.replace(/\s+/g, ' '));
   /* the photo gallery of the car card: what is in it, what was loaded, and one step of the arrow */
   const galRead = () => pg.evaluate(() => { const ph = document.querySelector('#a-car .ph'), g = ph && ph.querySelector('.gal'); return g ? { n: g.querySelectorAll('img').length, cnt: (ph.querySelector('.cnt') || {}).textContent || '', prevOff: !!(ph.querySelector('.gnav.prev') || {}).disabled, next: !!ph.querySelector('.gnav.next:not([hidden])') } : null; });
-  v.neg = await pg.evaluate(() => window.__neg || null); v.gal = await galRead(); v.imgReq = imgReq.length; v.pxReq = pxReq.length; v.compsAsked = compsAsked;
+  v.neg = await pg.evaluate(() => window.__neg || null); v.gal = await galRead(); v.imgReq = imgReq.length; v.pxReq = pxReq.length; v.compsAsked = compsAsked; v.europeAsked = europeAsked;
   v.panels = await pg.$$eval('#out section[id]', e => e.map(x => x.id)).catch(() => []);
   if (sc.gallery && v.gal && v.gal.next) { await pg.click('#a-car .gnav.next'); await pg.waitForTimeout(1200); v.gal2 = await galRead(); v.pxReq = pxReq.length; }
   /* layout: things that looked broken on a phone (a note squeezed into the icon column, a clipped table column, overlapping labels, the same country twice) */
@@ -420,16 +434,14 @@ for (const sc of SCEN) {
   await pg.fill('#f-url', 'https://www.ss.com/msg/ru/transport/cars/audi/a6/zzbmk1.html'); await pg.click('#btn-go');
   await pg.waitForSelector('#a-verdict', { timeout: 30000 }).catch(() => null); await pg.waitForTimeout(500);
   const btn = await pg.$('#a-markets [data-act="imp-open"]');
-  check(!!btn, 'bookmark: a site that refused the server has an "open the same search" button', !!btn);
+  check(!btn, 'bookmark: it is no longer offered in the app', !!btn);
   const code = await pg.evaluate(() => decodeURIComponent(window.__carscout.bmkCode().slice(11)));
   if (btn) { const [tab] = await Promise.all([ctx.waitForEvent('page'), btn.click()]); await tab.close(); }
   const ap = await ctx.newPage(); await ap.goto('https://en.autoplius.lt/ads/used-cars/audi/a6');
   const [cs] = await Promise.all([ctx.waitForEvent('page'), ap.evaluate(code)]);
   cs.on('pageerror', e => errs.push('bookmark tab: ' + e.message));
-  const okV = await cs.waitForFunction(() => /открыто вами/.test(document.body.innerText) && !!document.querySelector('#a-markets'), null, { timeout: 40000 }).then(() => true, () => false);
-  const mk = await cs.$eval('#a-markets', e => e.innerText.replace(/\s+/g, ' ')).catch(() => '');
+  await cs.waitForTimeout(2500);
   check(posted.length === 1 && posted[0].url === 'https://en.autoplius.lt/ads/used-cars/audi/a6' && /<h1>Audi A6<\/h1>/.test(posted[0].html || ''), 'bookmark: the page the user sees (its address and its HTML) is passed to the new CarScout tab and sent for reading', posted.map(p => p.url));
-  check(okV && /Литва[^€]*8 объявл/.test(mk), 'bookmark: the CarScout tab checks the same car again, now with the 8 Lithuanian ads', mk.slice(0, 300));
   const fake = await cs.evaluate(() => new Promise(res => { window.postMessage({ type: 'carscout-page', url: 'https://evil.example/x', html: '<html>' + 'x'.repeat(300) + '</html>' }, '*'); setTimeout(() => res(true), 800); }));
   check(fake && posted.length === 1, 'bookmark: a page from any other site (or the app itself) is ignored', posted.length);
   await ctx.close();
@@ -449,7 +461,8 @@ for (const site of [{ name: 'pkw.de', url: 'https://suche.pkw.de/fahrzeuge/detai
     if (u.startsWith(API)) {
       const x = new URL(u); let body = { ok: true, version: 'test' };
       if (x.pathname === '/api/import') { posted.push(JSON.parse(r.request().postData() || '{}')); body = { ok: true, kind: 'ad', source: u0.hostname, region: 'DE', parser: 'test', title: 'Audi A6 Avant', listing: car, image: null, images: [], hints: {} }; }
-      else if (x.pathname === '/api/comps') { const s = x.searchParams.get('source'); body = s === 'ss' ? { ok: true, items: items(20, 25500, 'ss') } : s === 'as24' ? { ok: true, items: items(20, 21000, 'as') } : { ok: false, error: 'blocked' }; }
+      else if (x.pathname === '/api/comps') { const s = x.searchParams.get('source'); body = s === 'ss' ? { ok: true, items: items(20, 25500, 'ss') } : { ok: false, error: 'blocked' }; }
+      else if (x.pathname === '/api/europe') body = europe({ D: items(20, 21000, 'as') });
       else if (x.pathname !== '/') body = { ok: false, error: 'test' };
       return r.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' }, body: JSON.stringify(body) });
     }
@@ -467,7 +480,7 @@ for (const site of [{ name: 'pkw.de', url: 'https://suche.pkw.de/fahrzeuge/detai
   const reg = await cs.$eval('#a-verdict .am', e => e.innerText.replace(/\s+/g, ' ')).catch(() => '');
   const bas = await cs.$eval('#a-verdict .vbase', e => e.innerText.replace(/\s+/g, ' ')).catch(() => '');
   check(posted.length === 1 && posted[0].url === site.url && /<h1>Audi A6 Avant<\/h1>/.test(posted[0].html || ''), `bookmark on a ${site.name} ad: the page the user sees (address and HTML) is sent for reading`, posted.map(p => p.url));
-  check(okV && /^Германия/.test(reg) && /похожих объявл\. в Германии/.test(bas) && /В Латвии похожие стоят около/.test(bas), `bookmark on a ${site.name} ad: the car is checked like a pasted link, against the German market`, reg + ' | ' + bas.slice(0, 200));
+  check(okV && /^Германия/.test(reg) && /таких же машин [^€]*в Германии, источник EuroCarIndex/.test(bas) && /В Латвии похожие стоят около/.test(bas), `bookmark on a ${site.name} ad: the car is checked like a pasted link, against the German market`, reg + ' | ' + bas.slice(0, 200));
   await ctx.close();
 }
 
@@ -486,9 +499,9 @@ for (const site of [{ name: 'pkw.de', url: 'https://suche.pkw.de/fahrzeuge/detai
   await pg.addInitScript(() => { try { localStorage.setItem('carscout_lang', 'ru'); localStorage.setItem('carscout_api', 'https://carscout.pmax70095.workers.dev'); } catch (e) { } });
   await pg.goto(SITE + (SITE.startsWith('file:') ? '' : '?r=' + Date.now())); await pg.waitForTimeout(800);
   const visible = await pg.evaluate(() => document.body.innerText);
-  check(!/autoplius|autogidas|auto24|otomoto|mobile\.de/i.test(visible) && !/autoplius|otomoto/i.test(await pg.evaluate(() => [...document.querySelectorAll('[data-ru]')].map(e => e.getAttribute('data-ru')).join(' '))), 'links: the opened app does not name sites that cannot be read', (visible.match(/.{20}(autoplius|autogidas|auto24|otomoto|mobile\.de).{20}/i) || [])[0]);
-  const notes = await pg.evaluate(() => ['https://www.ss.com/msg/ru/transport/cars/audi/a6/abcde.html', 'https://www.autoscout24.it/annunci/x-7b8288ad-32aa-4243-ac68-26c1d325cebe', 'https://m.ss.lv/msg/lv/transport/cars/audi/a6/abcde.html', 'https://suchen.mobile.de/fahrzeuge/details.html?id=1', 'https://autoplius.lt/skelbimai/audi-a6-1.html', 'https://longo.lv/x', 'https://autoportaal.ee/ru/poderzhannye-avtomobili/1'].map(u => window.__carscout.linkNote(u)));
-  check(notes.slice(0, 3).every(n => n === '') && notes.slice(3, 6).every(n => /проверить нельзя/.test(n) && /скриншот/.test(n)) && /не все/.test(notes[6]), 'links: ss.lv and AutoScout24 pass, other sites are named as unreadable with the way out', notes);
+  check(!/autoplius|autogidas|auto24|otomoto|mobile\.de|autoscout|autoportaal/i.test(visible) && !/autoplius|otomoto|autoscout|autoportaal/i.test(await pg.evaluate(() => [...document.querySelectorAll('[data-ru]')].map(e => e.getAttribute('data-ru')).join(' '))), 'links: the opened app does not name sites that cannot be read', (visible.match(/.{20}(autoplius|autogidas|auto24|otomoto|mobile\.de|autoscout|autoportaal).{20}/i) || [])[0]);
+  const notes = await pg.evaluate(() => ['https://www.ss.com/msg/ru/transport/cars/audi/a6/abcde.html', 'https://ss.lv/msg/ru/transport/cars/audi/a6/abcde.html', 'https://m.ss.lv/msg/lv/transport/cars/audi/a6/abcde.html', 'https://suchen.mobile.de/fahrzeuge/details.html?id=1', 'https://autoplius.lt/skelbimai/audi-a6-1.html', 'https://www.autoscout24.it/annunci/x-7b8288ad-32aa-4243-ac68-26c1d325cebe', 'https://autoportaal.ee/ru/poderzhannye-avtomobili/1'].map(u => window.__carscout.linkNote(u)));
+  check(notes.slice(0, 3).every(n => n === '') && notes.slice(3).every(n => /проверить нельзя/.test(n) && /скриншот/.test(n)), 'links: ss.lv passes, other sites are named as unreadable with the way out', notes);
   /* the text recognised from screenshots of the sites whose links cannot be read (Lithuanian and German words, a model code taken for Cyrillic letters, a price in złoty) */
   const rd = await pg.evaluate(() => ['Audi Аб Avant 2.0, universalas\n15 200 €\nPagaminimo data 2018-05\nRida 150 000 km\nKuro tipas Dyzelinas\nAutomatiné', 'Volkswagen Golf VII 1.6 TDI\n11.999 €\nKilometerstand 142.500 km\nGetriebe Schaltgetriebe\nErstzulassung 03/2018', 'Volkswagen Golf 1.4 TSI\n60 000 PLN\nRok produkcji 2018\nPrzebieg 65 000 km', 'Mazda СХ-5 2018', 'Audi Авант 2015'].map(t => { const o = window.__carscout.parseText(t); return [o.make, o.model, o.year, o.km, o.price, o.fuel, o.gearbox].map(x => x == null ? '-' : x).join(' '); }));
   check(rd[0] === 'Audi A6 2018 150000 15200 diesel automatic' && rd[1] === 'Volkswagen Golf 2018 142500 11999 diesel manual' && /^Volkswagen Golf 2018 65000 - /.test(rd[2]) && /^Mazda CX-5 2018/.test(rd[3]) && /^Audi - 2015/.test(rd[4]), 'screenshots: the text of a Lithuanian, a German and a Polish ad is read (złoty is never taken for euros)', rd);
@@ -496,12 +509,12 @@ for (const site of [{ name: 'pkw.de', url: 'https://suche.pkw.de/fahrzeuge/detai
   if (start && await start.isVisible()) { await pg.fill('#st-url', 'https://suchen.mobile.de/fahrzeuge/details.html?id=1'); check(/mobile\.de/.test(await pg.innerText('#st-warn')) && !(await pg.isVisible('#st-src')), 'links: the first screen says it as soon as the link is pasted', await pg.innerText('#st-warn')); await pg.fill('#st-url', ''); check(!(await pg.isVisible('#st-warn')), 'links: and takes it back when the field is cleared', ''); }
   const run = async v => { await pg.evaluate(x => { const e = document.querySelector('#f-url'); e.value = x; e.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#btn-go').click(); }, v); await pg.waitForTimeout(500); await pg.waitForFunction(() => !document.querySelector('#btn-go').disabled, null, { timeout: 30000 }).catch(() => { }); await pg.waitForTimeout(500); };
   await run('https://suchen.mobile.de/fahrzeuge/details.html?id=1');
-  const st = await pg.innerText('#status'); check(/mobile\.de не отдаёт/.test(st) && /скриншот/i.test(st) && !/закладк/.test(st), 'links: after a failed check on a phone a screenshot is asked for, not a bookmark', st);
+  const st = await pg.innerText('#status'); check(/mobile\.de проверить нельзя/.test(st) && /скриншот/i.test(st) && !/закладк/.test(st), 'links: after a failed check on a phone a screenshot is asked for, not a bookmark', st);
   await run('Audi A6, 15 200 € https://www.ss.com/msg/ru/transport/cars/audi/a6/zzshare.html');
   const okS = await pg.waitForSelector('#a-verdict', { timeout: 30000 }).then(() => true, () => false);
   check(okS && await pg.$eval('#f-url', e => e.value) === 'https://www.ss.com/msg/ru/transport/cars/audi/a6/zzshare.html', 'links: a shared "title + address" text is checked by its address', okS);
   await pg.waitForTimeout(600); const all = await pg.evaluate(() => { document.querySelectorAll('details').forEach(d => d.open = true); return document.body.innerText; });
-  check(!/autoplius|autogidas|auto24/i.test(all), 'links: the report does not list the sites that refused the server', (all.match(/.{30}(autoplius|autogidas|auto24).{30}/i) || [])[0]);
+  check(!/autoplius|autogidas|auto24|autoscout|autoportaal/i.test(all), 'links: the report does not list the sites that refused the server', (all.match(/.{30}(autoplius|autogidas|auto24).{30}/i) || [])[0]);
   await ctx.close();
 }
 

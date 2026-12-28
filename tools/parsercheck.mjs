@@ -331,14 +331,13 @@ const as24Page = (v = {}) => '<html><script id="__NEXT_DATA__" type="application
   check(run('parseAs24Listing', '<html><body>nothing</body></html>', 'https://www.autoscout24.de/angebote/x-1') === null, 'AutoScout24 ad: a page without the data gives null, so the generic reader takes over');
 }
 {
-  const ask = async (qs, md = 'golf') => { calls.length = 0; pages['https://www.autoscout24.com/lst/volkswagen/' + md + '?x'] = null; const j = await api('/api/comps?' + qs); return { j, urls: calls.slice() }; };
-  const r = await ask('source=as24&cy=D&make=Volkswagen&model=Golf&year=2018&fuel=diesel');
-  const want = 'https://www.autoscout24.com/lst/volkswagen/golf?atype=C&cy=D&damaged_listing=exclude&desc=0&fuel=D&fregfrom=2017&fregto=2019&sort=standard&ustate=N%2CU&page=1';
-  check(r.urls[0] === want && r.urls.length === 3, 'AutoScout24 search address: Germany, diesel, registered 2017–2019, damaged cars excluded, 3 pages', r.urls);
-  const mb = await ask('source=as24&cy=NL&make=Mercedes-Benz&model=E%20350&year=2016');
-  check(/\/lst\/mercedes-benz\/e-350\?atype=C&cy=NL&/.test(mb.urls[0]), 'AutoScout24 search address: Mercedes "E 350" is "e-350", the country is NL', mb.urls[0]);
-  const bad = await ask('source=as24&cy=XX&make=Audi&model=A6');
-  check(bad.j.ok === false && bad.j.error === 'bad_source' && !bad.urls.length, 'AutoScout24: an unknown country is refused and nothing is fetched', bad.j);
+  /* only ss.com is searched for ads (owner's decision, 28 Dec 2026): every other source is refused and nothing is fetched */
+  const n = calls.length, got = []; for (const q of ['source=as24&cy=D', 'source=autoportaal', 'source=autoplius', 'source=autogidas', 'source=auto24&cc=EE']) got.push(await api('/api/comps?' + q + '&make=Volkswagen&model=Golf&year=2018'));
+  check(got.every(j => j.ok === false && j.error === 'bad_source') && calls.length === n, 'similar cars: AutoScout24, autoportaal, autoplius, autogidas and auto24 are not searched', got.map(j => j.error));
+  const m = calls.length, l = []; for (const u of ['https://www.autoscout24.de/angebote/x-7b8288ad-32aa-4243-ac68-26c1d325cebe', 'https://autoportaal.ee/et/kasutatud-autod/1', 'https://en.autoplius.lt/ads/x-1.html', 'https://suchen.mobile.de/fahrzeuge/details.html?id=1', 'https://www.otomoto.pl/osobowe/oferta/x.html']) l.push(await api('/api/listing?url=' + encodeURIComponent(u)), await api('/api/search?url=' + encodeURIComponent(u)), await api('/api/debug?url=' + encodeURIComponent(u)));
+  check(l.every(j => j.ok === false && j.error === 'bookmark_only') && calls.length === m, 'links: ads, searches and test reads of any site but ss.lv are refused and nothing is fetched', l.map(j => j.error));
+  const pic = async (u) => (await W(`__worker.fetch(new Request('https://carscout.test/api/img?url=${encodeURIComponent(u)}'), env, { waitUntil() {} }).then(function (r) { return r.status; })`));
+  check(await pic('https://prod.pictures.autoscout24.net/x.webp') === 400 && calls.length === m, 'photos: the server fetches only ss.lv photos', '');
 }
 
 /* =====================================================================================================================
@@ -562,11 +561,6 @@ const as24Page = (v = {}) => '<html><script id="__NEXT_DATA__" type="application
   const n1 = calls.length;
   const g1 = await get('/api/listing?url=' + encodeURIComponent(kaUrl)), g2 = await get('/api/search?url=' + encodeURIComponent('https://www.kleinanzeigen.de/s-autos/audi/k0c216')), g3 = await get('/api/debug?url=' + encodeURIComponent(kaUrl));
   check([g1, g2, g3].every(g => g.ok === false && g.error === 'bookmark_only' && /kleinanzeigen\.de/.test(g.message)) && calls.length === n1, 'kleinanzeigen.de: /api/listing, /api/search and /api/debug do not open the site from the server, they answer "bookmark_only"', { g1, g2, g3, fetched: calls.length - n1 });
-  /* the same for autogidas.lt (rules 2.2) and otomoto.pl (terms 3.15), also as a source of similar cars; the bookmark still reads an autogidas page (checked above) */
-  const n2 = calls.length, ban = [];
-  for (const u of ['https://autogidas.lt/skelbimas/volkswagen-golf-2018-m-universalas-0140080035.html', 'https://www.otomoto.pl/osobowe/oferta/volkswagen-golf-ID6Ih7Gw.html']) ban.push(await get('/api/listing?url=' + encodeURIComponent(u)));
-  ban.push(await get('/api/comps?source=autogidas&make=Volkswagen&model=Golf&year=2018'));
-  check(ban.every(g => g.ok === false && g.error === 'bookmark_only') && /autogidas\.lt/.test(ban[2].searchUrl) && calls.length === n2, 'autogidas.lt and otomoto.pl forbid programs in their terms: the server does not open them, for a link or for similar cars', { ban, fetched: calls.length - n2 });
   const x2 = await post({ url: kaUrl, html: htmlNew });
   check(x2.ok && x2.parser === 'kleinanzeigen', 'kleinanzeigen.de: the bookmark path (/api/import) still reads the page the user sends', x2.ok ? x2.parser : x2);
   const ok = (u) => P(`allowed(${JSON.stringify(u)})`), img = (u) => P(`imgAllowed(${JSON.stringify(u)})`);
