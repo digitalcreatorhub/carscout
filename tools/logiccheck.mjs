@@ -353,6 +353,8 @@ for (const sc of SCEN) {
       else if (x.pathname !== '/') body = { ok: false, error: 'test' };
       return r.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' }, body: JSON.stringify(body) });
     }
+    /* the text recognition of the photos (Tesseract from jsdelivr) reads them through the worker on purpose: kept out of the gallery scenarios, they count the gallery's own requests */
+    if (sc.gallery && /cdn\.jsdelivr\.net/.test(u)) return r.abort();
     if (/goatcounter|gc\.zgo\.at|fonts\.g/.test(u)) return r.abort();
     return r.continue();
   });
