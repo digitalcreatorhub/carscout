@@ -16,7 +16,7 @@
  * Settings (Workers > your worker > Settings > Variables):
  *   ALLOW_ORIGIN  optional, e.g. https://yourname.github.io  (default: any origin)
  */
-const VERSION = '2.0.1';
+const VERSION = '2.0.2';
 
 const HOSTS = [
   /(^|\.)ss\.(com|lv)$/, /(^|\.)autoplius\.lt$/, /(^|\.)autogidas\.lt$/, /(^|\.)auto24\.(ee|lv|lt|fi|ru)$/,
@@ -45,7 +45,11 @@ function allowed(u) {
     return /^https?:$/.test(x.protocol) && HOSTS.some(function (re) { return re.test(x.hostname); });
   } catch (e) { return false; }
 }
+/* A phone opens ss.lv as m.ss.com / m.ss.lv and the link copied there leads to the mobile page. It has other markup (no options table), so the
+   reader found no engine, fuel or price in it and took a live ad for a removed one (30 Dec 2026). The full site has the same ad at the same path. */
+function ssDesktop(u) { return String(u || '').trim().replace(/^https?:\/\/m\.ss\.(com|lv)(?=[\/?#]|$)/i, function (_, d) { return 'https://www.ss.' + d.toLowerCase(); }); }
 async function getPage(url, ttl) {
+  url = ssDesktop(url);
   const r = await fetch(url, {
     headers: { 'user-agent': UA, 'accept': 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8', 'accept-language': 'en-US,en;q=0.9,lv;q=0.8,ru;q=0.7,de;q=0.6' },
     redirect: 'follow',
@@ -997,6 +1001,8 @@ function readAdHtml(text, pageUrl, host, url) {
     const g = parseGenericListing(text, pageUrl);
     res.image = g.image; res.title = g.title;
     Object.keys(g.listing).forEach(function (k) { if (k === 'fuel') return; if (res.listing[k] == null || res.listing[k] === '') res.listing[k] = g.listing[k]; });
+    /* no options table, yet the page still shows a year, a mileage and a price: the markup is new to us, the ad is not removed */
+    if (res.listing.removed && res.listing.asking_price && res.listing.year && res.listing.mileage_km) res.listing.removed = false;
   } else if (/(^|\.)autoscout24\.[a-z.]+$/.test(host) && (res = parseAs24Listing(text, pageUrl))) { parser = 'as24';
   } else if (/(^|\.)autoportaal\.ee$/.test(host) && (res = parseApListing(text, pageUrl))) { parser = 'autoportaal';
   } else if (/(^|\.)auto24\.(ee|lv|lt)$/.test(host) && (res = parseA24Listing(text, pageUrl))) { parser = 'auto24';
@@ -2278,6 +2284,8 @@ export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(env) });
     const u = new URL(request.url);
+    const adUrl = u.searchParams.get('url');
+    if (adUrl && ssDesktop(adUrl) !== adUrl) u.searchParams.set('url', ssDesktop(adUrl));
     const rk = rlKind(request.method, u.pathname);
     if (rk && !(await rlAllow(env, request, rk))) return tooMany(env);
     if (request.method === 'POST' && u.pathname === '/api/push/sub') { try { return await hPushSub(env, u.searchParams, request); } catch (e) { return json(env, { ok: false, error: 'worker_error', message: String(e && e.message || e) }, 500); } }
