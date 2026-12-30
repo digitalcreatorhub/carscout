@@ -184,6 +184,17 @@ const SSA = 'https://www.ss.com/msg/ru/transport/cars/volkswagen/golf-7/aaaaaa.h
   let j = await api('/api/listing?url=' + encodeURIComponent(url));
   check(j.ok === true && j.parser === 'ss' && j.listing.asking_price === 11900 && j.listing.make === 'Volkswagen' && j.listing.fuel === 'diesel', '/api/listing: an ss.com ad is read, the answer says which reader was used', { ok: j.ok, parser: j.parser, err: j.error });
   check(Array.isArray(j.images) && j.images.includes('https://i.ss.com/gallery/6/1/1/61600001.800.jpg'), '/api/listing: the photos of the ad are returned in full size', j.images);
+  /* a link copied on a phone (30 Dec 2026): m.ss.com has other markup, the live ad was shown without engine and fuel and marked removed */
+  const mobile = '<html><head><title>SS.COM Volkswagen Golf 7, Cena 11 900 €</title></head><body><div>Izlaiduma gads: 2016</div><div>Nobraukums: 187 000 km</div><div>Cena: 11 900 €</div></body></html>';
+  for (const m of ['https://m.ss.com/', 'http://m.ss.com/', 'https://M.ss.com/']) {
+    const mu = url.replace('https://www.ss.com/', m); pages[mu] = { status: 200, body: mobile }; calls.length = 0;
+    j = await api('/api/listing?url=' + encodeURIComponent(mu));
+    check(j.ok === true && !j.listing.removed && j.listing.fuel === 'diesel' && j.listing.engine_l === 1.6 && j.listing.gearbox && j.images.length > 0 && calls.every((c) => !/\/\/m\.ss\./i.test(c)), `/api/listing: a phone link (${m}) is read from the full site, with engine and fuel`, { ok: j.ok, err: j.error, l: j.listing, calls: calls.slice() });
+  }
+  table('phone link of ss.lv (ssDesktop)', 'ssDesktop', [['https://m.ss.lv/msg/lv/a/abcd.html', 'https://www.ss.lv/msg/lv/a/abcd.html'], ['https://www.ss.com/msg/ru/a/abcd.html', 'https://www.ss.com/msg/ru/a/abcd.html'], ['https://m.ss.com.evil.example/a', 'https://m.ss.com.evil.example/a'], ['', '']]);
+  pages[url] = { status: 200, body: mobile };
+  j = await api('/api/listing?url=' + encodeURIComponent(url));
+  check(j.removed !== true && j.listing.removed === false && j.listing.asking_price === 11900, '/api/listing: unknown markup that still shows year, mileage and price is not called removed', j);
   pages[url] = { status: 404, body: '' };
   j = await api('/api/listing?url=' + encodeURIComponent(url));
   check(j.ok === false && j.error === 'not_found', '/api/listing: a 404 is "not found"', j);

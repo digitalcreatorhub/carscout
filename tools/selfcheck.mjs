@@ -14,7 +14,7 @@ const bad = (what, detail) => fails.push(`- **${what}**: ${detail}`);
 const good = (what) => oks.push(`- ${what}`);
 const fuelOf = f => f === 'lpg' ? 'petrol' : f;
 
-// 1. ss.lv / ss.com: fresh ads from several makes, each read in LV, RU and EN; the list row is the reference
+// 1. ss.lv / ss.com: fresh ads from several makes, each read in LV, RU and EN and by its phone link (m.ss.com); the list row is the reference
 const CATS = ['volkswagen', 'toyota', 'bmw', 'audi', 'skoda', 'mercedes', 'volvo', 'others'];
 let adsChecked = 0;
 for (const cat of CATS) {
@@ -23,7 +23,7 @@ for (const cat of CATS) {
   const pick = list.items.filter(i => i.url && /\/msg\//.test(i.url)).slice(0, cat === 'others' ? 1 : 2);
   for (const it of pick) {
     const id = it.url.replace(/^.*\/msg\/[a-z]{2}\//, '');
-    const vars = { lv: 'https://www.ss.lv/msg/lv/' + id, ru: 'https://www.ss.com/msg/ru/' + id, en: 'https://www.ss.com/msg/en/' + id };
+    const vars = { lv: 'https://www.ss.lv/msg/lv/' + id, ru: 'https://www.ss.com/msg/ru/' + id, en: 'https://www.ss.com/msg/en/' + id, phone: 'https://m.ss.com/msg/lv/' + id };
     const got = {}, priceOff = [], kmOff = [];
     for (const [lang, url] of Object.entries(vars)) {
       const j = await get('/api/listing', { url });
@@ -40,7 +40,7 @@ for (const cat of CATS) {
     }
     const langs = Object.keys(got);
     /* an ad edited (and lifted) minutes before the check can still show its old price in one cached copy for a moment: that is a warning,
-       not a reader error. "Edited" = the newest change date any of the three pages shows is less than 30 minutes old (Riga time). */
+       not a reader error. "Edited" = the newest change date any of the pages shows is less than 30 minutes old (Riga time). */
     const ago = (u) => { if (!u) return Infinity; return Math.min(...['+02:00', '+03:00'].map(o => Math.abs(Date.now() - Date.parse(String(u).replace(' ', 'T') + o))).filter(x => x === x)); };
     const edited = langs.some(l => ago(got[l].updated) < 30 * 60e3);
     for (const [lang, url, p] of priceOff) { if (edited) warns.push(`- ss ${lang} ${url}: price ${p}, list says ${it.price} (the ad was edited minutes before the check)`); else bad(`ss ${lang} ${url}`, `price ${p}, list says ${it.price}`); }
@@ -51,7 +51,7 @@ for (const cat of CATS) {
     }
   }
 }
-good(`ss: ${adsChecked} ad pages read (LV/RU/EN)`);
+good(`ss: ${adsChecked} ad pages read (LV/RU/EN and phone links)`);
 
 // 1b. ss.lv motorcycles and quad bikes: the make list is read through /api/comps (moto columns: model, year, cm3, price), then one fresh ad
 for (const [vtype, sub, mk, model] of [['moto', 'motorcycles', 'Honda', ''], ['moto', 'motorcycles', 'Yamaha', ''], ['quad', 'quadrocycles', 'CFMOTO', '']]) {
